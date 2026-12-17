@@ -53,8 +53,8 @@ agy login --status
 
 ### Engine selection
 
-- Default: `takopi` (uses `default_engine` from `~/.takopi/takopi.toml`)
-- CLI override: `takopi agy`
+- Default: `takopi` (resolves the startup default engine from `TAKOPI__DEFAULT_ENGINE`, then `default_engine` in `~/.takopi/takopi.toml`, defaulting to `"codex"`)
+- CLI override: `takopi agy` (overrides both `TAKOPI__DEFAULT_ENGINE` and `default_engine` in `takopi.toml`)
 - Chat directive: prefix a message with `/agy`
 
 ### Resume UX (canonical line)
@@ -168,7 +168,7 @@ Optional string keys (`model`, `effort`, `reasoning`, `mode`, `agent`) are strip
 
 ### Invalid `[agy]` configuration fallback
 
-How Takopi handles a `ConfigError` from `[agy]` (such as an invalid non-empty `mode`, a malformed `print_timeout`, or a wrong value type) depends on the **effective startup default engine** — a CLI override such as `takopi codex` or `takopi agy` takes precedence over `default_engine` in `takopi.toml` (defaulting to `"codex"` if both are unset):
+How Takopi handles a `ConfigError` from `[agy]` (such as an invalid non-empty `mode`, a malformed `print_timeout`, or a wrong value type) depends on the **effective startup default engine**, resolved in precedence order: CLI override (e.g. `takopi agy` or `takopi codex`) -> `TAKOPI__DEFAULT_ENGINE` environment variable -> `default_engine` in `takopi.toml` -> `"codex"`:
 
 - **Effective startup default is `agy`:** Startup fails immediately with `ConfigError`.
 - **Effective startup default is another engine:** `src/takopi/runtime_loader.py` logs a `setup.warning`, marks the `agy` router entry `bad_config`, and rebuilds `AgyRunner` with an empty `{}` config. Provided the `agy` CLI is installed on `PATH`, `src/takopi/router.py` treats `"bad_config"` entries as available (`RunnerEntry.available` is `True`), so `agy` remains runnable with default settings. If `agy` is missing from `PATH`, `runtime_loader.py` overwrites the status with `missing_cli` (`RunnerEntry.available` becomes `False`).
