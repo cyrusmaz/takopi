@@ -1,13 +1,14 @@
 # sinan-run — chore/todo-20261217-agy-runner-docs
 
-**Status:** in progress — round 4/4 granted (supervisor convergence grant)
+**Status:** clean pass
 **UTC start:** 2026-12-17T09:32Z
+**UTC end:** 2026-12-17T10:27Z
 **Base:** `master`
 **Branch:** `chore/todo-20261217-agy-runner-docs`
 **Run report:** `.sinan/runs/20261217T0932Z-chore~todo-20261217-agy-runner-docs.md`
 **Landing authority:** local-only (default)
 **Task:** `20261217-agy-runner-docs` (`.sinan/todo/20261217-agy-runner-docs.md`)
-**Iteration cap:** soft cap 3, hard cap 6 (default `sinan-run-batch` grant)
+**Iteration cap:** soft cap 3, hard cap 6 (Round 4/4 granted by supervisor under `sinan-run` §3.6 item 4 convergence)
 
 ## Actors
 
@@ -61,35 +62,47 @@
   - `cumulative delta`: `+771/-3` (774 lines)
   - `file-set widening`: 0
 
+### Round 4/4 (Clean Pass)
+
+- **Builder tip:** `5daf270cad01abc3d8b590005e4d8d9ee7672762` (`docs(agy): document TAKOPI__DEFAULT_ENGINE in startup default-engine precedence`)
+- **Objective gate:** `MERGEABLE` (clean `merge-tree` vs `master` at `b68d67fe9d10cc053620fb813d6f1106e86e2ca6`, 1 behind due to docs/records-only batch record commit; `ruff format --check`, `ruff check`, `ty check`, `pytest` 704 passed / 82.33% coverage, `docs_prebuild.py && zensical build` 0.73s, `sinan-verify citations` 0 errors)
+- **Review scope:** `cumulative` + individual verification of Round 4 `+4/-4` fix (1 fresh Codex reviewer: Angle E claims verification + Angle F black-box Zensical HTML acceptance) — **No actionable findings**
+- **Remaining rounds:** 0 (granted cap 4) / 2 (hard cap 6) — clean pass achieved; Round 4 fix (`+4/-4`) was small and individually verified by Round 4's reviewer (`sinan-run` §3.6 item 1)
+- **Single automatic defense-only test-fix pass used:** no
+- **Round & cumulative deltas (`sinan-report round --base 3d2056c42a34a3d2f59da06a7e62606e781da5d1`, pre-final-report commit):**
+  - `net diff delta`: `+27/-10` (37 lines) across 3 files (run report +23/-6, `docs/reference/runners/agy/runner.md` +3/-3, `docs/reference/config.md` +1/-1)
+  - `cumulative delta`: `+788/-3` (791 lines)
+  - `file-set widening`: 0
+
 ## Findings history
 
-### Round 1 (10 deduplicated findings: 9 `accepted -> fix-here`, 1 `filed / deferred`)
+### Round 1 (10 deduplicated findings: 9 `fixed` in Round 2, 1 `filed / deferred`)
 
-1. **[R1-F1] Secondary-engine invalid `[agy]` config fallback drops settings instead of raising `ConfigError`** (`docs/reference/runners/agy/runner.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `accepted -> fix-here`. Invariant: document that invalid `[agy]` config raises `ConfigError` when `agy` is `default_engine`, whereas when `agy` is a secondary engine (`runtime_loader.py` / `router.py`), Takopi logs a warning, marks the entry `bad_config`, and falls back to an empty `[agy]` config (which silently drops settings like `sandbox = true` while still allowing `agy` to run).
-2. **[R1-F2] 2-space nested Markdown lists flatten in Zensical HTML** (`docs/reference/runners/agy/stream-json-cheatsheet.md`, `docs/reference/runners/agy/takopi-events.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `accepted -> fix-here`. Invariant: use 4-space indentation for all nested Markdown lists across the new `agy` reference pages so Zensical renders true nested `<ul>` elements (keeping `init`, `step_update`, `result`, and event-translation sub-bullets inside their parent items).
-3. **[R1-F3] `ActionEvent` fields (`detail`, `kind`, `title`) documented on `ActionEvent` instead of `event.action`** (`docs/reference/runners/agy/takopi-events.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `accepted -> fix-here`. Invariant: document that `kind`, `title`, and `detail` live on `ActionEvent.action` (`Action`), matching `src/takopi/model.py` and `src/takopi/events.py`.
-4. **[R1-F4] Resume footer visibility described as unconditional** (`docs/reference/runners/agy/runner.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `accepted -> fix-here`. Invariant: qualify the canonical resume line format with session availability and `show_resume_line` visibility (noting that stateful chat/topic modes with `show_resume_line = false`, as configured by assistant/workspace onboarding, omit the footer).
-5. **[R1-F5] Completed action IDs do not suppress subsequent `agent_response` updates sharing `step_index`** (`docs/reference/runners/agy/takopi-events.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `accepted -> fix-here`. Invariant: document that `agent_response` handling runs before the completed-action duplicate check in `src/takopi/runners/agy.py`, so duplicate suppression by completed action ID applies only to non-`agent_response` step types.
-6. **[R1-F6] Blank/whitespace optional string config values (`mode`, `effort`, etc.) accepted as unset** (`docs/reference/runners/agy/runner.md`, check `docs/reference/config.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `accepted -> fix-here`. Invariant: document that optional string config keys (`mode`, `effort`, `reasoning`, `model`, `agent`) are stripped and blank strings (`""`, whitespace-only) are treated as unset before validation (so blank `mode` omits `--mode` without raising `ConfigError`, `" plan "` normalizes to `--mode plan`, and blank `effort` falls back to `reasoning`).
-7. **[R1-F7] Cheatsheet overstates `result.status` comparison as case-sensitive and omits missing-session failure** (`docs/reference/runners/agy/stream-json-cheatsheet.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `accepted -> fix-here`. Invariant: align `stream-json-cheatsheet.md` with `src/takopi/runners/agy.py` and `takopi-events.md`: `result.status` is compared case-insensitively against `"SUCCESS"` (uppercased), and even `"SUCCESS"` yields `ok=False` if no `conversation_id` / active session was established.
-8. **[R1-F8] Subagent title `(+N more)` counts only entries with non-empty `role` or `description`** (`docs/reference/runners/agy/takopi-events.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `accepted -> fix-here`. Invariant: document that `invoke_subagent` counts only subagent entries that contribute a non-empty `role` or `description` for `(+N more)` and falls back to `"invoke_subagent"` when none do.
-9. **[R1-F9] Main Reference overview omits Agy runner links** (`docs/reference/index.md`) — `target: deliverable`, `route: fix-here`, `reach: adjacent` (`none`), `parent-clean: no`. **Disposition:** `accepted -> fix-here`. Invariant: add the three `agy` runner reference links under **Runner reference** in `docs/reference/index.md` alongside Claude, Codex, OpenCode, and Pi.
-10. **[R1-F10] User-facing how-to and tutorial guides still enumerate only four engines** (`docs/how-to/index.md`, `docs/how-to/switch-engines.md`, `docs/tutorials/first-run.md`) — `target: deliverable`, `route: tracker-candidate`, `reach: peripheral` (`none`), `parent-clean: no`. **Disposition:** `filed / deferred` (deferred tracker entry below; out of scope for reference docs/config/nav/README task).
+1. **[R1-F1] Secondary-engine invalid `[agy]` config fallback drops settings instead of raising `ConfigError`** (`docs/reference/runners/agy/runner.md`, `docs/reference/config.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `fixed` (Round 2 `deec050`, refined in Round 3 `72b4df1` and Round 4 `5daf270`).
+2. **[R1-F2] 2-space nested Markdown lists flatten in Zensical HTML** (`docs/reference/runners/agy/stream-json-cheatsheet.md`, `docs/reference/runners/agy/takopi-events.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `fixed` (Round 2 `deec050`, verified in rendered HTML).
+3. **[R1-F3] `ActionEvent` fields (`detail`, `kind`, `title`) documented on `ActionEvent` instead of `event.action`** (`docs/reference/runners/agy/takopi-events.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `fixed` (Round 2 `deec050`).
+4. **[R1-F4] Resume footer visibility described as unconditional** (`docs/reference/runners/agy/runner.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `fixed` (Round 2 `deec050`).
+5. **[R1-F5] Completed action IDs do not suppress subsequent `agent_response` updates sharing `step_index`** (`docs/reference/runners/agy/takopi-events.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `fixed` (Round 2 `deec050`).
+6. **[R1-F6] Blank/whitespace optional string config values (`mode`, `effort`, etc.) accepted as unset** (`docs/reference/runners/agy/runner.md`, `docs/reference/config.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `fixed` (Round 2 `deec050`).
+7. **[R1-F7] Cheatsheet overstates `result.status` comparison as case-sensitive and omits missing-session failure** (`docs/reference/runners/agy/stream-json-cheatsheet.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `fixed` (Round 2 `deec050`, refined in Round 3 `72b4df1`).
+8. **[R1-F8] Subagent title `(+N more)` counts only entries with non-empty `role` or `description`** (`docs/reference/runners/agy/takopi-events.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `fixed` (Round 2 `deec050`, scoped in Round 3 `72b4df1`).
+9. **[R1-F9] Main Reference overview omits Agy runner links** (`docs/reference/index.md`) — `target: deliverable`, `route: fix-here`, `reach: adjacent` (`none`), `parent-clean: no`. **Disposition:** `fixed` (Round 2 `deec050`).
+10. **[R1-F10] User-facing how-to and tutorial guides still enumerate only four engines** (`docs/how-to/index.md`, `docs/how-to/switch-engines.md`, `docs/tutorials/first-run.md`) — `target: deliverable`, `route: tracker-candidate`, `reach: peripheral` (`none`), `parent-clean: no`. **Disposition:** `filed / deferred` (deferred tracker entry below; confirmed out of scope by Round 2, 3, and 4 reviewers).
 
-### Round 2 (4 deduplicated findings: 4 `accepted -> fix-here`; all 9 Round 1 findings settled)
+### Round 2 (4 deduplicated findings: 4 `fixed` in Round 3)
 
-1. **[R2-F1] Invalid `[agy]` config fallback depends on effective startup default engine and CLI availability** (`docs/reference/runners/agy/runner.md`, `docs/reference/config.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `accepted -> fix-here`. Invariant: qualify the fallback rule using the effective startup default engine (CLI override `takopi <engine>` takes precedence over TOML `default_engine` per `src/takopi/cli/run.py` and `src/takopi/runtime_loader.py`), and note that secondary-engine fallback stays runnable only when the `agy` CLI is installed on `PATH` (otherwise `runtime_loader.py` overwrites `bad_config` with `missing_cli` / `available=False`).
-2. **[R2-F2] Cheatsheet `result.status` omits session-mismatch failure condition** (`docs/reference/runners/agy/stream-json-cheatsheet.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `accepted -> fix-here`. Invariant: state that `"SUCCESS"` (case-insensitive) succeeds only when an active or `result.conversation_id` session exists *and* matches any already-established session (a conflicting `result.conversation_id` produces `ok=False`, preserving the established token and discarding foreign response/usage).
-3. **[R2-F3] Subagent title extraction rules scoped too broadly across shared `task`/`agent` fallback tools** (`docs/reference/runners/agy/takopi-events.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `accepted -> fix-here`. Invariant: scope role/name/description/`Subagents` `(+N more)` title extraction specifically to the Agy-specific subagent branch (`invoke_subagent`, `browser_subagent`), noting that shared `task` and `agent` tools also map to `kind="subagent"` via `tool_kind_and_title` using `description`, then `prompt`, then the tool name.
-4. **[R2-F4] `_usage_payload(result)` return value when empty misattributed as `None`** (`docs/reference/runners/agy/takopi-events.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `accepted -> fix-here`. Invariant: state that `_usage_payload(result)` returns `{}` when no fields are present and `translate_agy_event` converts an empty dict to `None` (`usage=usage or None`) on `CompletedEvent`.
+1. **[R2-F1] Invalid `[agy]` config fallback depends on effective startup default engine and CLI availability** (`docs/reference/runners/agy/runner.md`, `docs/reference/config.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `fixed` (Round 3 `72b4df1`, refined in Round 4 `5daf270`).
+2. **[R2-F2] Cheatsheet `result.status` omits session-mismatch failure condition** (`docs/reference/runners/agy/stream-json-cheatsheet.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `fixed` (Round 3 `72b4df1`).
+3. **[R2-F3] Subagent title extraction rules scoped too broadly across shared `task`/`agent` fallback tools** (`docs/reference/runners/agy/takopi-events.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `fixed` (Round 3 `72b4df1`).
+4. **[R2-F4] `_usage_payload(result)` return value when empty misattributed as `None`** (`docs/reference/runners/agy/takopi-events.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `fixed` (Round 3 `72b4df1`).
 
-### Round 3 (1 deduplicated finding: 1 `accepted -> fix-here`; all 4 Round 2 findings settled)
+### Round 3 (1 deduplicated finding: 1 `fixed` in Round 4)
 
-1. **[R3-F1] Startup default-engine precedence omits `TAKOPI__DEFAULT_ENGINE`** (`docs/reference/runners/agy/runner.md`, `docs/reference/config.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `accepted -> fix-here`. Invariant: document effective startup default-engine precedence as CLI override (`takopi <engine>`) -> `TAKOPI__DEFAULT_ENGINE` environment variable -> `default_engine` in `takopi.toml` -> `"codex"` (matching `src/takopi/settings.py` and `src/takopi/runtime_loader.py`), and align both the engine-selection paragraph and the invalid-config fallback section in `runner.md` as well as `docs/reference/config.md`.
+1. **[R3-F1] Startup default-engine precedence omits `TAKOPI__DEFAULT_ENGINE`** (`docs/reference/runners/agy/runner.md`, `docs/reference/config.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `fixed` (Round 4 `5daf270`, verified across 27 startup precedence combinations in Round 4 review).
 
-### Open findings carried into Round 4/4 (granted)
+### Round 4 (0 actionable findings)
 
-- R3-F1 (1 `target: deliverable`, `fix-here`).
+- **No actionable findings.** All 14 `fix-here` findings from Rounds 1–3 verified and settled; 1 peripheral finding (R1-F10) deferred as a tracker candidate below.
 
 ## Cost
 
@@ -98,20 +111,29 @@
 | 1 | Builder 6m14s; Reviewers 6m42s / 7m32s (parallel) | 2 (builder + detached gate) | Builder ~289k (2.09M cache); Rev A ~3.15M (3.01M cache); Rev B ~3.64M (3.51M cache) | +686/-3 (689 lines) | 1 | 0/10 (0%) | 8/10 (80%) |
 | 2 | Builder 6m02s; Reviewer 8m40s | 2 (builder + detached gate) | Builder ~258k (1.52M cache); Rev ~4.75M (4.59M cache) | +126/-61 (187 lines) | 1 | 0/4 (0%) | 4/4 (100%) |
 | 3 | Builder 2m08s; Reviewer 6m30s | 2 (builder + detached gate) | Builder ~101k (591k cache); Rev ~2.59M (2.48M cache) | +32/-12 (44 lines) | 0 | 0/1 (0%) | 1/1 (100%) |
+| 4 | Builder 1m56s; Reviewer 6m17s | 3 (builder + R4 gate + final gate) | Builder ~83k (560k cache); Rev ~2.79M (2.66M cache) | +27/-10 (37 lines) | 0 | 0/0 (n/a) | 0/0 (n/a) |
 
 ## What this run measured about the loop
 
-- `sinan-lessons-recall` returned 2 entries from `docs/lessons/2026-12-17-agy-runner-protocol.md` (to be evaluated at exit).
+- **`sinan-lessons-recall` outcome:** Returned 2 entries from `docs/lessons/2026-12-17-agy-runner-protocol.md`:
+  - `docs/lessons/2026-12-17-agy-runner-protocol.md` (Entry 1 — Go `time.ParseDuration` rules for `agy --print-timeout`): `heeded` — documented accurately in Round 1 and passed all 4 adversarial review rounds without defect.
+  - `docs/lessons/2026-12-17-agy-runner-protocol.md` (Entry 2 — `JsonlSubprocessRunner` session ID mismatch handling): `heeded` — documented accurately in Round 1 (`takopi-events.md`), later aligned into `stream-json-cheatsheet.md` via R2-F2, and verified across 1,440 session/result combinations in Round 4.
+- **`sinan-lessons` capture at exit:** No qualifying lessons (normal outcome; all findings converged cleanly within the loop and resulting behavior is documented directly in the reference pages).
+- **Convergence profile:** Monotonic deliverable finding convergence (`10 [9 fix-here, 1 deferred] -> 4 -> 1 -> 0`) with monotonically shrinking deliverable diffs (`+622/-3 -> +84/-57 -> +9/-9 -> +4/-4`), `0%` defensive share across all rounds, and `80% -> 100% -> 100%` contract-case share. Tapering from 2 concurrent reviewers in Round 1 (where 5/9 findings overlapped) to 1 fresh claims+HTML reviewer in Rounds 2–4 eliminated redundant overlap while still catching subtle cross-module precedence gaps (`TAKOPI__DEFAULT_ENGINE`, `runtime_loader.py` fallback).
 
 ## Still specific to this task's shape
+
+- Pure documentation and navigation change (`docs/`, `zensical.toml`, `readme.md`, zero Python logic edits): skipping the mutation/test-quality angle (c) and pairing code-to-docs claims verification (e) with black-box Zensical HTML build inspection (f) caught both rendered-HTML structure bugs (2-space nested lists flattened by Python-Markdown) and subtle behavioral overstatements against `src/takopi/`.
 
 ## Proposed improvements
 
 ### Deferred tracker entries (to be filed on landing by supervisor / user)
 
-- **Update user-facing how-to and tutorial guides to include `agy`:** `docs/how-to/index.md`, `docs/how-to/switch-engines.md`, and `docs/tutorials/first-run.md` still list only `codex`, `claude`, `opencode`, and `pi` when enumerating built-in engines and `/engine` prefixes. (From R1-F10, `reach: peripheral`, pre-existing on `master`.)
+- **Update user-facing how-to and tutorial guides to include `agy`:** `docs/how-to/index.md`, `docs/how-to/switch-engines.md`, and `docs/tutorials/first-run.md` still list only `codex`, `claude`, `opencode`, and `pi` when enumerating built-in engines and `/engine` prefixes. (From R1-F10, `reach: peripheral`, pre-existing on `master`, confirmed out of scope by Rounds 2–4 reviewers.)
 
 ## Landing
+
+Pending local-only landing onto `master` by the `sinan-run-batch` supervisor (never pushed).
 
 ## Provenance
 
@@ -137,3 +159,33 @@ Sinan-Reviewer-Launch: adapter
 Sinan-Reviewer-Model: gpt-6.3-astra
 Sinan-Reviewer-Effort: xhigh
 ```
+
+### Provenance roll-up
+
+- **Iteration 1/3**
+  - Orchestrator: Antigravity · gemini-4-neon-high · high
+  - Builder: Antigravity · gemini-4-neon-high · high · adapter
+  - Reviewer: Codex · gpt-6.3-astra · xhigh · adapter
+  - `d03177979` docs(agy): add runner reference, config table, nav entries, and README mentions (worker)
+- **Iteration 2/3**
+  - Orchestrator: Antigravity · gemini-4-neon-high · high
+  - Builder: Antigravity · gemini-4-neon-high · high · adapter
+  - Reviewer: Codex · gpt-6.3-astra · xhigh · adapter
+  - `deec05009` docs(agy): apply round 1 review findings across runner and reference docs (fixer)
+- **Iteration 3/3**
+  - Orchestrator: Antigravity · gemini-4-neon-high · high
+  - Builder: Antigravity · gemini-4-neon-high · high · adapter
+  - Reviewer: Codex · gpt-6.3-astra · xhigh · adapter
+  - `72b4df165` docs(agy): apply round 2 review findings across runner and config docs (fixer)
+- **Iteration 4/4**
+  - Orchestrator: Antigravity · gemini-4-neon-high · high
+  - Builder: Antigravity · gemini-4-neon-high · high · adapter
+  - Reviewer: Codex · gpt-6.3-astra · xhigh · adapter
+  - `5daf270ca` docs(agy): document TAKOPI__DEFAULT_ENGINE in startup default-engine precedence (fixer)
+- **Orchestrator commits** (not build iterations)
+  - `cbc16affe` chore(sinan): initialize run report for chore/todo-20261217-agy-runner-docs
+  - `668dbd06f` chore(sinan): checkpoint round 1/3 adjudication for chore/todo-20261217-agy-runner-docs
+  - `7c4e13b44` chore(sinan): checkpoint round 2/3 adjudication for chore/todo-20261217-agy-runner-docs
+  - `5875de5be` chore(sinan): checkpoint round 3/3 adjudication and request round 4/4
+  - `e913bb281` chore(sinan): record round 4/4 supervisor grant for chore/todo-20261217-agy-runner-docs
+  - Final report commit (`Sinan-Role: orchestrator`, `Sinan-Iteration: 4/4`, committed at branch tip)
