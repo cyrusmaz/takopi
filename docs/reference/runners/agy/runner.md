@@ -160,7 +160,7 @@ Optional string keys (`model`, `effort`, `reasoning`, `mode`, `agent`) are strip
 
 ### `print_timeout` validation
 
-`agy --print-timeout` parses durations with Go's `time.ParseDuration`, and Takopi validates `agy.print_timeout` up front so invalid values raise a `ConfigError` during runner construction rather than failing at `agy` runtime (see [Invalid `[agy]` configuration fallback](#invalid-agy-configuration-fallback) when `agy` is not the default engine):
+`agy --print-timeout` parses durations with Go's `time.ParseDuration`, and Takopi validates `agy.print_timeout` up front so invalid values raise a `ConfigError` during runner construction rather than failing at `agy` runtime (see [Invalid `[agy]` configuration fallback](#invalid-agy-configuration-fallback) when `agy` is not the effective startup default engine):
 
 - **Numbers (`int` or `float`, seconds):** Must be finite and `>= 0`. `0` / `0.0` is formatted as `"0s"`. Positive numbers are formatted as seconds without scientific notation (e.g. `30` -> `"30s"`, `1.5` -> `"1.5s"`, `1e-5` -> `"0.00001s"`). Booleans are rejected.
 - **Strings:** Must be `"0"` / `"+0"` or a non-negative Go duration sequence using ASCII digits (`0`–`9`, optional decimal fraction) with units `ns`, `us`, `µs`, `μs`, `ms`, `s`, `m`, or `h` (e.g. `"0s"`, `"30s"`, `"1m30s"`, `"500ms"`). Unitless non-zero strings (e.g. `"10"`), negative values, and non-ASCII digits are rejected.
@@ -168,12 +168,12 @@ Optional string keys (`model`, `effort`, `reasoning`, `mode`, `agent`) are strip
 
 ### Invalid `[agy]` configuration fallback
 
-How Takopi handles a `ConfigError` from `[agy]` (such as an invalid non-empty `mode`, a malformed `print_timeout`, or a wrong value type) depends on whether `agy` is the default engine:
+How Takopi handles a `ConfigError` from `[agy]` (such as an invalid non-empty `mode`, a malformed `print_timeout`, or a wrong value type) depends on the **effective startup default engine** — a CLI override such as `takopi codex` or `takopi agy` takes precedence over `default_engine` in `takopi.toml` (defaulting to `"codex"` if both are unset):
 
-- **Default engine (`default_engine = "agy"`):** Startup fails immediately with `ConfigError`.
-- **Secondary engine (`default_engine != "agy"`):** `src/takopi/runtime_loader.py` logs a `setup.warning`, marks the `agy` router entry `bad_config`, and rebuilds `AgyRunner` with an empty `{}` config. Because `src/takopi/router.py` still treats `"bad_config"` entries as available (`RunnerEntry.available` is `True`), `agy` remains runnable with default settings.
+- **Effective startup default is `agy`:** Startup fails immediately with `ConfigError`.
+- **Effective startup default is another engine:** `src/takopi/runtime_loader.py` logs a `setup.warning`, marks the `agy` router entry `bad_config`, and rebuilds `AgyRunner` with an empty `{}` config. Provided the `agy` CLI is installed on `PATH`, `src/takopi/router.py` treats `"bad_config"` entries as available (`RunnerEntry.available` is `True`), so `agy` remains runnable with default settings. If `agy` is missing from `PATH`, `runtime_loader.py` overwrites the status with `missing_cli` (`RunnerEntry.available` becomes `False`).
 
-**Operational consequence:** When `agy` is a secondary engine, an invalid `[agy]` setting (such as a malformed `print_timeout`) silently drops **all** other `[agy]` settings — including restrictions like `sandbox = true` or `mode = "plan"` — and runs `agy` with default runner options until the invalid setting is fixed.
+**Operational consequence:** When another engine is the effective startup default and `agy` is installed on `PATH`, an invalid `[agy]` setting (such as a malformed `print_timeout`) silently drops **all** other `[agy]` settings — including restrictions like `sandbox = true` or `mode = "plan"` — and runs `agy` with default runner options until the invalid setting is fixed.
 
 ---
 

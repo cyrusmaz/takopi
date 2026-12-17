@@ -123,7 +123,7 @@ Fields:
 - `event`: `"result"`
 - `result`: object (required)
     - `conversation_id`: string (optional; may be empty on early startup errors)
-    - `status`: string (optional; uppercased and compared case-insensitively against `"SUCCESS"` — so `"SUCCESS"`, `"success"`, and `"Success"` succeed when a session ID is present — while anything else such as `"ERROR"` indicates failure. Even a `"SUCCESS"` result still produces a failed completion (`ok=False`) when neither `result.conversation_id` nor an active session is established.)
+    - `status`: string (optional; uppercased and compared case-insensitively against `"SUCCESS"` — e.g. `"SUCCESS"`, `"success"`, `"Success"` — while anything else such as `"ERROR"` indicates failure. `"SUCCESS"` yields `ok=True` only when a session ID is available from `result.conversation_id` or an already-active session **and** does not conflict with an already-established session: missing a session ID altogether produces `ok=False`, and a conflicting `result.conversation_id` also produces `ok=False` while preserving the established session token and discarding the foreign `response` and `usage`.)
     - `response`: final response text string (optional)
     - `error`: error message string (optional)
     - `duration_seconds`: float (optional)

@@ -174,13 +174,13 @@ The terminal `result` event maps to a single `CompletedEvent` (optionally preced
 Notes:
 
 - Whenever `event.action.kind == "file_change"` and a path is found via `_AGY_PATH_KEYS`, `event.action.detail["changes"]` is set to `[{"path": <raw_path>, "kind": "update"}]`.
-- Subagent titles inspect `subagents`/`Subagents` entries in `subagent_info` and `tool_info.parameters` (then top-level keys) using role keys (`role`, `Role`, `type_name`, `TypeName`, `agent`, `Agent`, `name`, `Name`) and description keys (`initial_prompt`, `InitialPrompt`, `description`, `Description`, `prompt`, `Prompt`, `task`, `Task`). For multi-entry calls such as `invoke_subagent`, `(+N more)` counts only entries that contribute a non-empty role or description, excluding unlabeled or status-only entries; if no entry (or top-level key) has a non-empty role or description, the title falls back to the tool name (e.g. `"invoke_subagent"`) or `"subagent"`.
+- For the Agy-specific subagent branch (`subagent_info` present, or `invoke_subagent` / `browser_subagent`), `_subagent_title` inspects `subagents`/`Subagents` entries in `subagent_info` and `tool_info.parameters` (then top-level keys) using role keys (`role`, `Role`, `type_name`, `TypeName`, `agent`, `Agent`, `name`, `Name`) and description keys (`initial_prompt`, `InitialPrompt`, `description`, `Description`, `prompt`, `Prompt`, `task`, `Task`). For multi-entry calls such as `invoke_subagent`, `(+N more)` counts only entries that contribute a non-empty role or description, excluding unlabeled or status-only entries; if no entry (or top-level key) has a non-empty role or description, the title falls back to the tool name (e.g. `"invoke_subagent"`) or `"subagent"`. By contrast, the shared fallback tools `task` and `agent` (when `subagent_info` is absent) also map to `kind="subagent"`, but derive their title from `description`, then `prompt`, then the tool name (`src/takopi/runners/tool_actions.py`).
 
 ---
 
 ## 6. Usage mapping
 
-`_usage_payload(result)` builds `CompletedEvent.usage` from `ResultPayload` (omitting `None` fields and returning `None` when empty):
+`_usage_payload(result)` builds the usage dictionary from `ResultPayload` (omitting `None` fields and returning `{}` when no fields are present), and `translate_agy_event` passes `usage = _usage_payload(result) or None` so `CompletedEvent.usage` becomes `None` when the dict is empty:
 
 ```json
 {
