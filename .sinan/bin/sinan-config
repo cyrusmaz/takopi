@@ -1,0 +1,612 @@
+#!/usr/bin/env python3
+"""Read or patch repository Builder/Reviewer bindings, or refresh the available
+models catalogue from installed CLIs.
+
+    sinan-config [--repo DIR] [get [builder|reviewer]]
+    sinan-config [--repo DIR] set builder effort high reviewer effort xhigh
+    sinan-config [--repo DIR] set reviewer runtime codex model ID effort high
+    sinan-config [--repo DIR] refresh-models [--dry-run] [--shipped] [--probe-claude]
+
+`set --dry-run` prints the exact planned diff. Unspecified fields stay as
+bound; an absent role needs all three fields. Both roles can change in one
+operation. Every present role and the resulting pair are validated before
+writing. Claude projections use the same function as preflight.
+`refresh-models` queries installed CLIs (`codex debug models`, `agy models`,
+and optionally `claude -p` with `--probe-claude`) and rewrites only the marked
+model tables in `.sinan/models.md` (or `skills/sinan-setup/models.md` with
+`--shipped`), preserving all hand-written pairing and effort rules.
+Exit 1 is a configuration failure; exit 2 is usage or an environment error.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import sinan_defs as defs
+
+from datetime import date
+import difflib
+import json
+import re
+import shutil
+
+FIELDS = ("runtime", "model", "effort")
+CLAUDE_PROBE_ALIASES = ("fable", "opus", "sonnet", "haiku")
+MODEL_SECTIONS = ("claude", "codex", "agy")
+AGY_EFFORT_ORDER = tuple(e for e in defs.EFFORTS if e in defs.AGY_EFFORTS)
+CLAUDE_VER_RE = re.compile(r"^claude-[a-z]+-(\d+)(?:-(\d+))?(?:-|$)")
+
+
+def parse_changes(tokens: list[str]) -> dict[str, dict[str, str]]:
+    changes: dict[str, dict[str, str]] = {}
+    role = None
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token in defs.ROLES:
+            if role is not None and not changes[role]:
+                raise ValueError(f"{role}: supply at least one field and value")
+            role = token
+            changes.setdefault(role, {})
+            index += 1
+        elif role is not None and token in FIELDS and index + 1 < len(tokens):
+            if token in changes[role]:
+                raise ValueError(f"{role}: {token} specified twice")
+            changes[role][token] = tokens[index + 1]
+            index += 2
+        else:
+            raise ValueError("expected builder/reviewer followed by runtime, model, or effort and its value")
+    if not changes or any(not fields for fields in changes.values()):
+        raise ValueError("set needs a role and at least one field/value pair")
+    return changes
+
+
+def repository(directory: str) -> Path:
+    result = subprocess.run(["git", "-C", directory, "rev-parse", "--show-toplevel"],
+                            capture_output=True, text=True)
+    if result.returncode:
+        raise OSError(result.stderr.strip() or "not a git working tree")
+    return Path(result.stdout.strip())
+
+
+def patch_bindings(text: str, selections: dict[str, tuple[str, str, str]]) -> str:
+    """Canonicalize changed role lines only, respecting last-line-wins reads."""
+    lines = text.splitlines(keepends=True)
+    positions: dict[str, list[int]] = {role: [] for role in selections}
+    for index, line in enumerate(lines):
+        match = defs.BINDING_LINE.match(line.rstrip("\r\n"))
+        if match and match.group(1).strip().lower() in positions:
+            positions[match.group(1).strip().lower()].append(index)
+    newline = "\r\n" if "\r\n" in text else "\n"
+    for role, selection in selections.items():
+        replacement = f"- **{role.capitalize()}:** " + " · ".join(f"`{v}`" for v in selection)
+        indices = positions[role]
+        if indices:
+            for index in indices[:-1]:
+                lines[index] = ""
+            original = lines[indices[-1]]
+            ending = original[len(original.rstrip("\r\n")):]
+            lines[indices[-1]] = replacement + ending
+        else:
+            if lines and not lines[-1].endswith(("\n", "\r")):
+                lines.append(newline)
+            lines.append(replacement + newline)
+    return "".join(lines)
+
+
+def plan(repo: Path, changes: dict[str, dict[str, str]]):
+    path = repo / ".sinan/bindings.md"
+    old = path.read_bytes() if path.exists() else None
+    text = old.decode("utf-8") if old is not None else "# sinan bindings\n\n## sinan settings\n\n"
+    bindings = defs.parse_bindings(text)
+    roles: dict[str, tuple[str, str, str]] = {}
+    for role in defs.ROLES:
+        supplied = changes.get(role, {})
+        if role in bindings:
+            parts = defs.split_triple(bindings[role])
+            if len(parts) != 3 and len(supplied) != 3:
+                raise defs.BindingError(f"{role}: malformed binding; supply runtime, model and effort to replace it")
+            values = dict(zip(FIELDS, parts)) if len(parts) == 3 else {}
+        else:
+            values = {}
+        values.update(supplied)
+        if not values and role not in changes:
+            continue
+        if any(field not in values for field in FIELDS):
+            raise defs.BindingError(f"{role}: an unbound role needs runtime, model and effort")
+        selection = tuple(values[field] for field in FIELDS)
+        defs.validate_selection(role.capitalize(), *selection)
+        roles[role] = selection
+    note = defs.validate_role_pair(roles)
+    new = patch_bindings(text, {role: roles[role] for role in changes}).encode("utf-8")
+    files = [(path, old, new)]
+    for role, (runtime, model, effort) in roles.items():
+        if runtime != "claude":
+            continue
+        agent = repo / ".claude/agents" / f"{defs.CLAUDE_ROLE_NAMES[role]}.md"
+        agent_text, fields = defs.read_claude_definition(agent)
+        if fields.get("name") != defs.CLAUDE_ROLE_NAMES[role]:
+            raise defs.DefinitionError(f"{agent}: wrong agent name; run install.sh")
+        updated = defs.stamp_claude_text(agent_text, agent, model, effort)
+        files.append((agent, agent.read_bytes(), updated.encode("utf-8")))
+    # Refuse symlink writes explicitly: replacing a link would sever it, and
+    # following it could mutate a different repository's configuration.
+    for path, _, _ in files:
+        if any(part.is_symlink() for part in (path, *path.parents) if part != repo and repo in part.parents):
+            raise defs.BindingError(f"cannot update configuration through a symlink: {path}")
+    return roles, note, files
+
+
+def write_plan(files) -> None:
+    """Stage all writes first; restore already-replaced files on an ordinary error.
+
+    Each replacement is atomic. This is not a crash-atomic multi-file store;
+    after an interrupted process preflight can repair Claude projections.
+    """
+    staged = []
+    replaced = []
+    try:
+        for path, old, new in files:
+            if old == new:
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+                temporary = Path(handle.name)
+                staged.append((path, old, temporary))
+                handle.write(new)
+            temporary.chmod(path.stat().st_mode & 0o777 if old is not None else 0o644)
+        for path, old, _ in files:
+            current = path.read_bytes() if path.exists() else None
+            if current != old:
+                raise defs.BindingError(f"{path} changed while preparing the update; retry")
+        for path, old, temporary in staged:
+            os.replace(temporary, path)
+            replaced.append((path, old))
+    except Exception:
+        for path, old in reversed(replaced):
+            if old is None:
+                path.unlink()
+            else:
+                path.write_bytes(old)
+        raise
+    finally:
+        for _, _, temporary in staged:
+            temporary.unlink(missing_ok=True)
+
+
+def show(roles, selected=defs.ROLES):
+    for role in selected:
+        value = " / ".join(roles[role]) if role in roles else "unbound"
+        print(f"{role}: {value}")
+
+
+def find_models_template(repo: Path) -> Path:
+    """Locate the existing models catalogue to seed or update."""
+    for rel in (
+        ".sinan/models.md",
+        ".claude/skills/sinan-setup/models.md",
+        ".agents/skills/sinan-setup/models.md",
+        "skills/sinan-setup/models.md",
+    ):
+        candidate = repo / rel
+        if candidate.is_file():
+            return candidate
+    raise defs.BindingError(
+        "no models.md template found under .sinan/ or installed sinan-setup skill; run install.sh first"
+    )
+
+
+def validate_all_markers(text: str) -> None:
+    """Every provider section's begin/end markers must appear once, ordered, and non-overlapping."""
+    spans: list[tuple[int, int, str]] = []
+    for section in MODEL_SECTIONS:
+        begin = f"<!-- sinan-models:{section}:begin -->"
+        end = f"<!-- sinan-models:{section}:end -->"
+        if text.count(begin) != 1 or text.count(end) != 1:
+            raise defs.BindingError(
+                f"models catalogue must contain exactly one {begin} and one {end} marker"
+            )
+        start = text.find(begin)
+        stop = text.find(end)
+        if stop < start:
+            raise defs.BindingError(
+                f"models catalogue has {end} before {begin}"
+            )
+        spans.append((start, stop + len(end), section))
+    spans.sort()
+    for (s1, e1, sec1), (s2, _, sec2) in zip(spans, spans[1:]):
+        if s2 < e1:
+            raise defs.BindingError(
+                f"models catalogue has overlapping markers for {sec1} and {sec2}"
+            )
+
+
+def replace_marked_block(text: str, section: str, body: str) -> str:
+    begin = f"<!-- sinan-models:{section}:begin -->"
+    end = f"<!-- sinan-models:{section}:end -->"
+    start = text.find(begin)
+    stop = text.find(end)
+    if start == -1 or stop == -1 or stop < start:
+        raise defs.BindingError(
+            f"models catalogue is missing {begin} ... {end} markers"
+        )
+    newline = "\r\n" if "\r\n" in text else "\n"
+    inner = newline.join(body.strip().splitlines())
+    return text[: start + len(begin)] + newline + inner + newline + text[stop:]
+
+
+def discover_codex_models() -> tuple[list[tuple[str, list[str]]], str] | None:
+    if not shutil.which("codex"):
+        return None
+    for cmd, label in (
+        (["codex", "debug", "models"], "codex debug models"),
+        (["codex", "debug", "models", "--bundled"], "codex debug models --bundled"),
+    ):
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if proc.returncode != 0 or not proc.stdout.strip():
+            continue
+        try:
+            data = json.loads(proc.stdout)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        models = data.get("models")
+        if not isinstance(models, list):
+            continue
+        rows: list[tuple[str, list[str]]] = []
+        for entry in models:
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("visibility", "list") != "list":
+                continue
+            slug = str(entry.get("slug", "")).strip()
+            if not slug or not any(c.isdigit() for c in slug):
+                continue
+            raw_levels = entry.get("supported_reasoning_levels")
+            if not isinstance(raw_levels, list):
+                raw_levels = []
+            efforts = [
+                str(lvl["effort"]).strip()
+                for lvl in raw_levels
+                if isinstance(lvl, dict) and str(lvl.get("effort", "")).strip() in defs.EFFORTS
+            ]
+            rows.append((slug, efforts))
+        if rows:
+            return rows, label
+    return None
+
+
+def render_codex_block(rows: list[tuple[str, list[str]]], source: str, today: str) -> str:
+    lines = [
+        f"Read from `{source}` on {today} (subject to the same staleness warning as everything else here).",
+        "",
+        "| Model id | Effort levels accepted |",
+        "|---|---|",
+    ]
+    for slug, efforts in rows:
+        if efforts:
+            effort_str = " ".join(f"`{e}`" for e in efforts)
+        else:
+            effort_str = "—"
+        lines.append(f"| `{slug}` | {effort_str} |")
+    return "\n".join(lines)
+
+
+def discover_agy_models() -> tuple[list[tuple[str, list[str], bool]], str] | None:
+    if not shutil.which("agy"):
+        return None
+    try:
+        proc = subprocess.run(["agy", "models"], capture_output=True, text=True, timeout=15, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    grouped: dict[str, list[str]] = {}
+    has_base: set[str] = set()
+    order: list[str] = []
+    for raw in proc.stdout.splitlines():
+        if "\t" not in raw:
+            continue
+        slug = raw.split("\t", 1)[0].strip()
+        if not slug or not any(c.isdigit() for c in slug):
+            continue
+        base, sep, suffix = slug.rpartition("-")
+        if sep and base and suffix in defs.AGY_EFFORTS:
+            if base not in grouped:
+                grouped[base] = []
+                order.append(base)
+            if suffix not in grouped[base]:
+                grouped[base].append(suffix)
+        else:
+            if slug not in grouped:
+                grouped[slug] = []
+                order.append(slug)
+            has_base.add(slug)
+    if not order:
+        return None
+    rows: list[tuple[str, list[str], bool]] = []
+    for name in order:
+        efforts = [e for e in AGY_EFFORT_ORDER if e in grouped[name]]
+        rows.append((name, efforts, name in has_base))
+    return rows, "agy models"
+
+
+def render_agy_block(rows: list[tuple[str, list[str], bool]], source: str, today: str) -> str:
+    lines = [
+        f"Read from `{source}` on {today} (subject to the same staleness warning as everything else here).",
+        "",
+        "| Model family (catalogue slugs) | Effort levels accepted |",
+        "|---|---|",
+    ]
+    for name, efforts, explicit_base in rows:
+        if len(efforts) > 1:
+            slug_col = f"`{name}-{{{','.join(efforts)}}}`"
+            if explicit_base or name.startswith("gemini-"):
+                slug_col += f" (or base `{name}`)"
+            effort_col = " ".join(f"`{e}`" for e in efforts)
+        elif len(efforts) == 1:
+            slug_col = f"`{name}-{efforts[0]}`"
+            if explicit_base:
+                slug_col += f" (or base `{name}`)"
+            effort_col = f"`{efforts[0]}`"
+        else:
+            slug_col = f"`{name}`"
+            effort_col = "—"
+        lines.append(f"| {slug_col} | {effort_col} |")
+    return "\n".join(lines)
+
+
+def _is_exact_claude_id(model_id: str) -> bool:
+    low = model_id.lower()
+    if not low.startswith("claude-"):
+        return False
+    if low in defs.FAMILY_ALIASES or not any(c.isdigit() for c in model_id):
+        return False
+    return defs.MODEL_CHARS.fullmatch(model_id) is not None and "/" not in model_id and " " not in model_id
+
+
+def _extract_claude_model_id(output: str, alias: str) -> str | None:
+    try:
+        payload = defs.claude_result_payload(output)
+    except ValueError:
+        return None
+    if payload.get("is_error"):
+        return None
+    usage = payload.get("modelUsage")
+    if not isinstance(usage, dict) or not usage:
+        return None
+    exact = [k for k in usage if isinstance(k, str) and _is_exact_claude_id(k)]
+    if not exact:
+        return None
+    # Prefer the model matching the probed family alias (so background/haiku
+    # auxiliary usage in the same payload never hijacks a fable/opus/sonnet probe).
+    needle = f"-{alias.lower()}-"
+    for key in exact:
+        if needle in key.lower():
+            return key
+    return exact[0]
+
+
+def discover_claude_models() -> tuple[list[str], str] | None:
+    if not shutil.which("claude"):
+        return None
+    found: list[str] = []
+    for alias in CLAUDE_PROBE_ALIASES:
+        cmd = [
+            "claude", "-p", "--model", alias,
+            "--output-format", "json", "--max-turns", "1", "ok",
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if proc.returncode != 0:
+            continue
+        resolved = _extract_claude_model_id(proc.stdout, alias)
+        if resolved and resolved not in found:
+            found.append(resolved)
+    if not found:
+        return None
+    return found, "claude -p alias probe"
+
+
+def _claude_effort_note(model_id: str) -> str:
+    low = model_id.lower()
+    if "haiku-4-5" in low:
+        return "**none — effort is not supported**"
+    match = CLAUDE_VER_RE.match(low)
+    if match:
+        major = int(match.group(1))
+        minor = int(match.group(2)) if match.group(2) is not None else 0
+        if major > 4 or (major == 4 and minor >= 7):
+            return "all five"
+        return "`low` `medium` `high` `max` — **no `xhigh`**"
+    return "see Claude CLI (probed id only)"
+
+
+def render_claude_block(models: list[str], source: str, today: str) -> str:
+    lines = [
+        f"Model ids, probed via `{source}` on {today}. The first column is what a binding names.",
+        "",
+        "| Model id | Model | Effort levels accepted |",
+        "|---|---|---|",
+    ]
+    for mid in models:
+        label = mid.replace("-", " ").title()
+        lines.append(f"| `{mid}` | {label} | {_claude_effort_note(mid)} |")
+    return "\n".join(lines)
+
+
+def plan_refresh_models(
+    repo: Path,
+    *,
+    shipped: bool = False,
+    probe_claude: bool = False,
+    today: str | None = None,
+) -> tuple[list[tuple[Path, bytes | None, bytes]], list[str]]:
+    stamp = today or date.today().isoformat()
+    if shipped:
+        target = repo / "skills/sinan-setup/models.md"
+        required_src = (
+            target,
+            repo / "install.sh",
+            repo / "bin/sinan-config",
+            repo / "bin/sinan_defs.py",
+        )
+        if not all(p.is_file() for p in required_src):
+            raise defs.BindingError(
+                f"{repo} is not a sinan source repository — --shipped is for the sinan source repository only"
+            )
+        old: bytes | None = target.read_bytes()
+        text = old.decode("utf-8")
+    else:
+        target = repo / ".sinan/models.md"
+        old = target.read_bytes() if target.exists() else None
+        template = target if old is not None else find_models_template(repo)
+        text = (old if old is not None else template.read_bytes()).decode("utf-8")
+
+    # Validate all three provider marker pairs upfront before modifying anything
+    # so malformed, duplicate, or overlapping markers never delete host prose.
+    validate_all_markers(text)
+
+    notes: list[str] = []
+    updated_any = False
+
+    codex = discover_codex_models()
+    if codex is not None:
+        rows, source = codex
+        text = replace_marked_block(text, "codex", render_codex_block(rows, source, stamp))
+        notes.append(f"codex: refreshed {len(rows)} model(s) from {source}")
+        updated_any = True
+    else:
+        notes.append("codex: unavailable — kept existing Codex table")
+
+    agy = discover_agy_models()
+    if agy is not None:
+        rows, source = agy
+        text = replace_marked_block(text, "agy", render_agy_block(rows, source, stamp))
+        notes.append(f"agy: refreshed {len(rows)} model family/slug(s) from {source}")
+        updated_any = True
+    else:
+        notes.append("agy: unavailable — kept existing Antigravity table")
+
+    if probe_claude:
+        claude = discover_claude_models()
+        if claude is not None:
+            models, source = claude
+            text = replace_marked_block(text, "claude", render_claude_block(models, source, stamp))
+            notes.append(f"claude: refreshed {len(models)} model(s) from {source}")
+            updated_any = True
+        else:
+            notes.append("claude: probe returned no models — kept existing Claude table")
+    else:
+        notes.append(
+            "claude: CLI has no models list command — kept existing Claude table "
+            "(pass --probe-claude to probe live aliases)"
+        )
+
+    if not updated_any:
+        raise defs.BindingError(
+            "no installed CLI returned a model catalogue (codex, agy"
+            + (", claude" if probe_claude else "")
+            + ") — nothing was written"
+        )
+
+    if any(part.is_symlink() for part in (target, *target.parents) if part != repo and repo in part.parents):
+        raise defs.BindingError(f"cannot update models catalogue through a symlink: {target}")
+
+    return [(target, old, text.encode("utf-8"))], notes
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--repo", default=".", help="working tree or directory inside it")
+    sub = parser.add_subparsers(dest="command")
+    get = sub.add_parser("get", help="show saved role bindings")
+    get.add_argument("role", nargs="?", choices=defs.ROLES)
+    set_command = sub.add_parser("set", help="patch role fields together")
+    set_command.add_argument("--dry-run", action="store_true", help="show the planned diff without writing")
+    set_command.add_argument("changes", nargs="+")
+    refresh = sub.add_parser("refresh-models", help="refresh available models tables from installed CLIs")
+    refresh.add_argument("--dry-run", action="store_true", help="show the planned diff without writing")
+    refresh.add_argument("--shipped", action="store_true", help="update skills/sinan-setup/models.md instead of .sinan/models.md")
+    refresh.add_argument("--probe-claude", action="store_true", help="resolve Claude aliases via claude -p")
+    args = parser.parse_args()
+    try:
+        changes = parse_changes(args.changes) if args.command == "set" else None
+    except ValueError as exc:
+        parser.error(str(exc))
+    try:
+        repo = repository(args.repo)
+        if args.command == "refresh-models":
+            files, notes = plan_refresh_models(
+                repo, shipped=args.shipped, probe_claude=args.probe_claude
+            )
+            if args.dry_run:
+                for path, old, new in files:
+                    if old != new:
+                        name = str(path.relative_to(repo))
+                        for line in difflib.unified_diff(
+                            (old or b"").decode("utf-8").splitlines(keepends=True),
+                            new.decode("utf-8").splitlines(keepends=True),
+                            fromfile=f"a/{name}", tofile=f"b/{name}"):
+                            sys.stdout.write(line)
+                            if not line.endswith("\n"):
+                                sys.stdout.write("\n\\ No newline at end of file\n")
+            else:
+                write_plan(files)
+            for item in notes:
+                print(f"sinan-config: {item}", file=sys.stderr)
+            target = files[0][0].relative_to(repo)
+            if not args.dry_run:
+                print(f"sinan-config: updated {target}", file=sys.stderr)
+            return 0
+        if changes is None:
+            path = repo / ".sinan/bindings.md"
+            bindings = defs.read_bindings(path) if path.exists() else {}
+            selected = (args.role,) if args.command == "get" and args.role else defs.ROLES
+            roles = {role: defs.role_selection(role, bindings[role]) for role in selected if role in bindings}
+            show(roles, selected)
+            return 0
+        roles, note, files = plan(repo, changes)
+        if args.dry_run:
+            for path, old, new in files:
+                if old != new:
+                    name = str(path.relative_to(repo))
+                    for line in difflib.unified_diff(
+                        (old or b"").decode("utf-8").splitlines(keepends=True),
+                        new.decode("utf-8").splitlines(keepends=True),
+                        fromfile=f"a/{name}", tofile=f"b/{name}"):
+                        sys.stdout.write(line)
+                        if not line.endswith("\n"):
+                            sys.stdout.write("\n\\ No newline at end of file\n")
+        else:
+            write_plan(files)
+        show(roles)
+        if note:
+            print(f"sinan-config: {note}", file=sys.stderr)
+        if not args.dry_run:
+            print("sinan-config: saved in this working tree; commit and include on the loop's base branch before starting a new loop.", file=sys.stderr)
+            if any(old != new and path.suffix == ".md" and path.parent.name == "agents" for path, old, new in files):
+                print("sinan-config: Claude definitions changed; restart any session using those native roles.", file=sys.stderr)
+        return 0
+    except (defs.BindingError, defs.DefinitionError) as exc:
+        print(f"sinan-config: {exc}", file=sys.stderr)
+        return 1
+    except (OSError, UnicodeError) as exc:
+        print(f"sinan-config: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
