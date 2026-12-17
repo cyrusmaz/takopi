@@ -133,7 +133,10 @@
 
 ## Landing
 
-Pending local-only landing onto `master` by the `sinan-run-batch` supervisor (never pushed).
+- Landed locally into `master` via `sinan-land` at merge commit `d0813619bd712fae2106022a84ebcf06d4553346` (unpushed).
+- Closed tracker entry: `.sinan/todo/done/20261217-agy-runner-docs.md`.
+- Deferred tracker entry filed on `master` (backlog, not part of the batch):
+  - `20261217-agy-howto-tutorial-guides` (`.sinan/todo/20261217-agy-howto-tutorial-guides.md`)
 
 ## Provenance
 
