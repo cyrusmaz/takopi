@@ -245,3 +245,51 @@ steer a running turn.
     [opencode]
     model = "claude-sonnet"
     ```
+
+### `agy`
+
+| Key | Type | Default | Notes |
+|-----|------|---------|-------|
+| `model` | string | (unset) | Passed as `--model` and used as the default session title (fallback `"agy"`). Overridden by Telegram `/model`. |
+| `effort` | string | (unset) | Passed as `--effort` (`none`, `low`, `medium`, `high`, `xhigh`, `max`). Overridden by Telegram `/reasoning`. |
+| `reasoning` | string | (unset) | Fallback alias for `effort` when `effort` is unset or blank. |
+| `mode` | `"accept-edits"`\|`"auto"`\|`"plan"` | (unset) | Passed as `--mode` (whitespace-stripped; blank strings are treated as unset). |
+| `agent` | string | (unset) | Passed as `--agent`. |
+| `dangerously_skip_permissions` | bool | `false` | Pass `--dangerously-skip-permissions` to auto-approve all tool permission requests. |
+| `sandbox` | bool | `false` | Pass `--sandbox` to enable sandbox terminal restrictions. |
+| `disable_slash_commands` | bool | `true` | Pass `--disable-slash-commands` so prompts starting with `/` are not expanded as `agy` slash commands or skills. |
+| `print_timeout` | string\|int\|float | (unset) | Passed as `--print-timeout`. Accepts a non-negative finite number of seconds or Go duration string (e.g. `"0s"`, `"30s"`, `"1m30s"`). |
+| `extra_args` | string[] | `[]` | Extra CLI args prepended verbatim before Takopi-managed `agy` flags. |
+
+=== "takopi config"
+
+    ```sh
+    takopi config set agy.model "gemini-3-pro"
+    takopi config set agy.effort "high"
+    takopi config set agy.mode "auto"
+    takopi config set agy.agent "default"
+    takopi config set agy.dangerously_skip_permissions false
+    takopi config set agy.sandbox false
+    takopi config set agy.disable_slash_commands true
+    takopi config set agy.print_timeout "0s"
+    takopi config set agy.extra_args "[]"
+    ```
+
+=== "toml"
+
+    ```toml
+    [agy]
+    model = "gemini-3-pro"
+    effort = "high"
+    mode = "auto"
+    agent = "default"
+    dangerously_skip_permissions = false
+    sandbox = false
+    disable_slash_commands = true
+    print_timeout = "0s"
+    extra_args = []
+    ```
+
+`agy` headless mode requires cached interactive login (`agy login` or interactive `agy`). For headless tool permissions, configure `mode`, `permissions.allow` in `~/.gemini/antigravity-cli/settings.json`, or `dangerously_skip_permissions`.
+
+Optional string keys (`model`, `effort`, `reasoning`, `mode`, `agent`) strip surrounding whitespace and treat blank strings as unset before validation (so blank `effort` falls back to `reasoning` and blank `mode` omits `--mode`). Invalid `[agy]` settings abort startup with `ConfigError` when `agy` is the effective startup default engine (precedence: CLI override such as `takopi agy` or `takopi codex` -> `TAKOPI__DEFAULT_ENGINE` environment variable -> `default_engine` in `takopi.toml` -> `"codex"`), whereas when another engine is the effective startup default, Takopi logs a warning, marks the entry `bad_config`, and rebuilds `agy` with an empty `{}` config — remaining runnable provided `agy` is installed on `PATH` (otherwise status becomes `missing_cli` and `available = False`), which silently drops other `[agy]` restrictions such as `sandbox = true` or `mode`. See the [Agy runner reference](runners/agy/runner.md) for details.

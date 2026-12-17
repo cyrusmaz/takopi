@@ -40,6 +40,10 @@ If you’re trying to understand the *why*, use **[Explanation](../explanation/i
 These are “engine adapter” implementation details: JSONL formats, mapping rules, and emitted events.
 
 - [Runners overview](runners/index.md)
+- Agy:
+  - [runner.md](runners/agy/runner.md)
+  - [stream-json-cheatsheet.md](runners/agy/stream-json-cheatsheet.md)
+  - [takopi-events.md](runners/agy/takopi-events.md)
 - Claude:
   - [runner.md](runners/claude/runner.md)
   - [stream-json-cheatsheet.md](runners/claude/stream-json-cheatsheet.md)
