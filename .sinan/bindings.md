@@ -9,7 +9,7 @@ Resolved by discovery; the host's own statements win if they disagree;
 re-run `sinan-setup` to refresh.
 
 - **Verification gate:** `uv run ruff format --check src tests && uv run ruff check src tests && uv run ty check src tests && uv run pytest`
-- **Default branch:** `master`
+- **Default branch:** `dev`
 - **Landing:** preserve commit identity — merge, never squash or rebase
 
 ## sinan settings
