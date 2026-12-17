@@ -5,6 +5,8 @@ owner: tests/test_agy_runner.py
 cost: edit plus repo verification gate (ruff, ty, pytest)
 blocks: nothing — deferred by choice
 tags: tests, hygiene
+withdrawn: 2026-12-17
+by: user-decision
 ---
 
 **What.** Add test coverage for `agy` `step_update` events that omit outer `tool_name` and provide only a whitespace-padded nested `tool_info.name`.
@@ -19,3 +21,5 @@ tags: tests, hygiene
 src/takopi/runners/agy.py:389-415
 tests/test_agy_runner.py:1167-1291
 tests/fixtures/agy_stream_success.jsonl:1-17
+
+**Resolution.** withdrawn — overkill relative to existing runner test suites (`tests/test_agy_runner.py` already has 3,373 lines vs. 425–551 lines for other runners); synthetic payload with missing outer `tool_name` and whitespace-padded nested `tool_info.name` does not warrant another test entry.
