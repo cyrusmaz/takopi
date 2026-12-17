@@ -5,6 +5,8 @@ owner: docs/reference/runners/agy/
 cost: edit plus docs build gate (zensical build)
 blocks: nothing — deferred by choice (sequenced after 20261217-agy-runner)
 tags: docs, design
+completed: 2026-12-17
+by: d0813619bd712fae2106022a84ebcf06d4553346
 ---
 
 **What.** Document the `agy` engine runner across Takopi's reference docs, config reference, site navigation, and README once `20261217-agy-runner` lands.
@@ -29,3 +31,5 @@ docs/reference/config.md:177-246
 zensical.toml:49-70
 readme.md:1-72
 Justfile:14-16
+
+**Resolution.** Landed `chore/todo-20261217-agy-runner-docs` into `master` at `d0813619bd712fae2106022a84ebcf06d4553346` after 4 adversarial review rounds (run report `.sinan/runs/20261217T0932Z-chore~todo-20261217-agy-runner-docs.md`). Added `docs/reference/runners/agy/{runner.md,stream-json-cheatsheet.md,takopi-events.md}` and updated `docs/reference/runners/index.md`, `docs/reference/index.md`, `docs/reference/config.md`, `zensical.toml`, and `readme.md`. Per-criterion verification on `master` (`d0813619bd712fae2106022a84ebcf06d4553346`, `git merge-base --is-ancestor` confirmed): `uv run --no-sync python scripts/docs_prebuild.py && uv run --group docs zensical build` exit 0 (`Build finished in 0.74s`); prose 1 signed off by supervisor after inspecting `docs/reference/runners/agy/runner.md`, `docs/reference/runners/agy/stream-json-cheatsheet.md`, and `docs/reference/runners/agy/takopi-events.md` against `src/takopi/runners/agy.py` and `src/takopi/schemas/agy.py`; prose 2 signed off by supervisor after inspecting `docs/reference/runners/index.md:5-9`, `zensical.toml:52-73`, `docs/reference/config.md:249-295`, and `readme.md:5,54`.
