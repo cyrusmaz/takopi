@@ -1,6 +1,6 @@
 # sinan-run — chore/todo-20261217-agy-runner-docs
 
-**Status:** in progress — round 2/3 adjudicated
+**Status:** in progress — round 3/3 adjudicated; requesting round 4/4 from supervisor
 **UTC start:** 2026-12-17T09:32Z
 **Base:** `master`
 **Branch:** `chore/todo-20261217-agy-runner-docs`
@@ -49,6 +49,18 @@
   - `cumulative delta`: `+751/-3` (754 lines)
   - `file-set widening`: 1 (`docs/reference/index.md`)
 
+### Round 3/3
+
+- **Builder tip:** `72b4df1655870740351204791a395c79462dac40` (`docs(agy): apply round 2 review findings across runner and config docs`)
+- **Objective gate:** `MERGEABLE` candidate (clean `merge-tree` vs `master`, `ruff format --check`, `ruff check`, `ty check`, `pytest` 704 passed / 82.33% coverage, `docs_prebuild.py && zensical build` 0.74s, `sinan-verify citations` 0 errors)
+- **Review scope:** `cumulative` (1 fresh Codex reviewer: Angle E claims verification + Angle F black-box Zensical HTML acceptance)
+- **Remaining rounds:** 0 (soft cap 3) / 3 (hard cap 6) — requesting Round 4/4 fixer round from supervisor on convergence (`9 -> 4 -> 1` accepted deliverable findings, `file-set widening: 0`, zero mechanism/trust-boundary pivot)
+- **Single automatic defense-only test-fix pass used:** no
+- **Round & cumulative deltas (`sinan-report round --base 3d2056c42a34a3d2f59da06a7e62606e781da5d1`):**
+  - `net diff delta`: `+32/-12` (44 lines) across 5 files (run report +23/-3, `docs/reference/runners/agy/runner.md` +5/-5, `docs/reference/runners/agy/takopi-events.md` +2/-2, `docs/reference/config.md` +1/-1, `docs/reference/runners/agy/stream-json-cheatsheet.md` +1/-1)
+  - `cumulative delta`: `+771/-3` (774 lines)
+  - `file-set widening`: 0
+
 ## Findings history
 
 ### Round 1 (10 deduplicated findings: 9 `accepted -> fix-here`, 1 `filed / deferred`)
@@ -71,9 +83,13 @@
 3. **[R2-F3] Subagent title extraction rules scoped too broadly across shared `task`/`agent` fallback tools** (`docs/reference/runners/agy/takopi-events.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `accepted -> fix-here`. Invariant: scope role/name/description/`Subagents` `(+N more)` title extraction specifically to the Agy-specific subagent branch (`invoke_subagent`, `browser_subagent`), noting that shared `task` and `agent` tools also map to `kind="subagent"` via `tool_kind_and_title` using `description`, then `prompt`, then the tool name.
 4. **[R2-F4] `_usage_payload(result)` return value when empty misattributed as `None`** (`docs/reference/runners/agy/takopi-events.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `accepted -> fix-here`. Invariant: state that `_usage_payload(result)` returns `{}` when no fields are present and `translate_agy_event` converts an empty dict to `None` (`usage=usage or None`) on `CompletedEvent`.
 
-### Open findings carried into Round 3/3
+### Round 3 (1 deduplicated finding: 1 `accepted -> fix-here`; all 4 Round 2 findings settled)
 
-- R2-F1 through R2-F4 (all 4 `target: deliverable`, `fix-here`).
+1. **[R3-F1] Startup default-engine precedence omits `TAKOPI__DEFAULT_ENGINE`** (`docs/reference/runners/agy/runner.md`, `docs/reference/config.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `accepted -> fix-here`. Invariant: document effective startup default-engine precedence as CLI override (`takopi <engine>`) -> `TAKOPI__DEFAULT_ENGINE` environment variable -> `default_engine` in `takopi.toml` -> `"codex"` (matching `src/takopi/settings.py` and `src/takopi/runtime_loader.py`), and align both the engine-selection paragraph and the invalid-config fallback section in `runner.md` as well as `docs/reference/config.md`.
+
+### Open findings carried into Round 4/4 (pending supervisor grant)
+
+- R3-F1 (1 `target: deliverable`, `fix-here`).
 
 ## Cost
 
@@ -81,6 +97,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | 1 | Builder 6m14s; Reviewers 6m42s / 7m32s (parallel) | 2 (builder + detached gate) | Builder ~289k (2.09M cache); Rev A ~3.15M (3.01M cache); Rev B ~3.64M (3.51M cache) | +686/-3 (689 lines) | 1 | 0/10 (0%) | 8/10 (80%) |
 | 2 | Builder 6m02s; Reviewer 8m40s | 2 (builder + detached gate) | Builder ~258k (1.52M cache); Rev ~4.75M (4.59M cache) | +126/-61 (187 lines) | 1 | 0/4 (0%) | 4/4 (100%) |
+| 3 | Builder 2m08s; Reviewer 6m30s | 2 (builder + detached gate) | Builder ~101k (591k cache); Rev ~2.59M (2.48M cache) | +32/-12 (44 lines) | 0 | 0/1 (0%) | 1/1 (100%) |
 
 ## What this run measured about the loop
 
