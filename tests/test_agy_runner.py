@@ -65,6 +65,10 @@ def test_agy_resume_format_and_extract() -> None:
     assert runner.extract_resume("  \t`agy\t--resume\tconv-9` \r\n") == ResumeToken(
         engine=ENGINE, value="conv-9"
     )
+    assert runner.is_resume_line("AGY --RESUME aBc-123") is True
+    assert runner.extract_resume("AGY --RESUME aBc-123") == ResumeToken(
+        engine=ENGINE, value="aBc-123"
+    )
 
     with pytest.raises(RuntimeError, match="resume token is for engine"):
         runner.format_resume(ResumeToken(engine="claude", value="sid"))
@@ -74,6 +78,8 @@ def test_agy_resume_rejects_multiline_inline_and_does_not_hijack_router() -> Non
     runner = AgyRunner(agy_cmd="agy")
 
     non_matching = [
+        "agy\n--resume A",
+        "agy\r\n--resume A",
         "agy --resume\ncontinue",
         "agy --resume\n\nWhy?",
         "agy --conversation\nconv-1",
@@ -100,6 +106,18 @@ def test_agy_resume_rejects_multiline_inline_and_does_not_hijack_router() -> Non
         reply_text="Earlier reply\n`codex resume thread-123`",
     )
     assert resolved == ResumeToken(engine="codex", value="thread-123")
+
+    resolved_split_before_flag = router.resolve_resume(
+        text="agy\n--resume A",
+        reply_text="Earlier reply\n`codex resume thread-123`",
+    )
+    assert resolved_split_before_flag == ResumeToken(engine="codex", value="thread-123")
+
+    resolved_upper = router.resolve_resume(
+        text="AGY --RESUME aBc-123",
+        reply_text=None,
+    )
+    assert resolved_upper == ResumeToken(engine=ENGINE, value="aBc-123")
 
 
 def test_build_runner_uses_shutil_which(monkeypatch) -> None:
@@ -186,10 +204,19 @@ def test_build_runner_accepts_all_valid_modes(
 @pytest.mark.parametrize(
     ("raw_timeout", "expected"),
     [
+        (0, "0s"),
+        (0.0, "0s"),
         (90, "90s"),
         (90.0, "90s"),
         (1.5, "1.5s"),
         (0.00001, "0.00001s"),
+        (1e-7, "0.0000001s"),
+        (9223372036, "9223372036s"),
+        ("0", "0"),
+        ("+0", "+0"),
+        ("0s", "0s"),
+        ("0m0s", "0m0s"),
+        ("1m0s", "1m0s"),
         ("10us", "10us"),
         ("10\u00b5s", "10\u00b5s"),
         ("10\u03bcs", "10\u03bcs"),
@@ -198,6 +225,8 @@ def test_build_runner_accepts_all_valid_modes(
         (".5s", ".5s"),
         ("100ns", "100ns"),
         ("2h", "2h"),
+        ("9223372036854775807ns", "9223372036854775807ns"),
+        ("2562047h47m16.854775807s", "2562047h47m16.854775807s"),
         ("", None),
         ("   ", None),
     ],
@@ -226,17 +255,24 @@ def test_build_runner_print_timeout_valid_values(
         {"sandbox": 1},
         {"disable_slash_commands": "no"},
         {"print_timeout": True},
-        {"print_timeout": 0},
-        {"print_timeout": 0.0},
         {"print_timeout": -5},
         {"print_timeout": float("nan")},
         {"print_timeout": float("inf")},
         {"print_timeout": float("-inf")},
+        {"print_timeout": 9223372037},
+        {"print_timeout": 9223372036.854776},
         {"print_timeout": "10"},
+        {"print_timeout": "00"},
+        {"print_timeout": "0."},
+        {"print_timeout": "-0"},
         {"print_timeout": "abc"},
-        {"print_timeout": "0s"},
-        {"print_timeout": "0m0s"},
+        {"print_timeout": "-1s"},
         {"print_timeout": "-5s"},
+        {"print_timeout": "\uff13\uff10s"},
+        {"print_timeout": "9223372036854775808ns"},
+        {"print_timeout": "2562047h47m16.854775808s"},
+        {"print_timeout": "1h9223372036854775807ns"},
+        {"print_timeout": "99999999999999999999ns"},
         {"print_timeout": "1d"},
         {"print_timeout": "10 s"},
         {"print_timeout": ".s"},
@@ -307,6 +343,21 @@ def test_build_args_and_stdin_payload() -> None:
     )
     assert "--disable-slash-commands" in fresh_args
     assert "--resume" not in fresh_args
+    assert "--print-timeout" not in fresh_args
+
+    fresh_timeout_runner = AgyRunner(agy_cmd="agy", print_timeout="90s")
+    fresh_timeout_args = fresh_timeout_runner.build_args(
+        "hi", None, state=fresh_timeout_runner.new_state("hi", None)
+    )
+    assert "--resume" not in fresh_timeout_args
+    assert "--print-timeout" in fresh_timeout_args
+    assert fresh_timeout_args[fresh_timeout_args.index("--print-timeout") + 1] == "90s"
+
+    zero_timeout_runner = AgyRunner(agy_cmd="agy", print_timeout="0s")
+    zero_timeout_args = zero_timeout_runner.build_args(
+        "hi", None, state=zero_timeout_runner.new_state("hi", None)
+    )
+    assert zero_timeout_args[zero_timeout_args.index("--print-timeout") + 1] == "0s"
 
     slash_enabled = AgyRunner(agy_cmd="agy", disable_slash_commands=False)
     assert "--disable-slash-commands" not in slash_enabled.build_args(
@@ -856,6 +907,7 @@ def test_translate_tool_normalization_and_edge_cases() -> None:
             "denied by policy",
             "PERMISSION_DENIED",
         ),
+        ({"message": "disk full"}, "disk full", None),
         ({"type": "TIMEOUT"}, "TIMEOUT", "TIMEOUT"),
         ({}, "tool error", None),
         ("plain string error", "plain string error", None),
@@ -1034,6 +1086,82 @@ def test_translate_subagent_nested_and_parameter_shapes() -> None:
     assert ev3_done[0].message == "subagent crashed"
     assert ev3_done[0].action.detail["error_type"] == "CRASH"
 
+    # Output-only DONE omitting subagent_info preserves nested subagent title
+    ev1_done = translate_agy_event(
+        _decode(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 1,
+                    "state": "DONE",
+                    "step_type": "tool",
+                    "tool_info": {"output": "routes mapped"},
+                },
+            }
+        ),
+        title="agy",
+        state=state,
+        factory=state.factory,
+    )
+    assert len(ev1_done) == 1
+    assert isinstance(ev1_done[0], ActionEvent)
+    assert ev1_done[0].phase == "completed"
+    assert ev1_done[0].ok is True
+    assert ev1_done[0].action.kind == "subagent"
+    assert ev1_done[0].action.title == "researcher: Map routes"
+    assert ev1_done[0].action.detail["output"] == "routes mapped"
+
+    # Nested subagent DONE carrying a plain string error produces ok=False with error message
+    ev4_start = translate_agy_event(
+        _decode(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 4,
+                    "state": "ACTIVE",
+                    "step_type": "tool",
+                    "tool_name": "invoke_subagent",
+                    "subagent_info": {
+                        "subagents": [
+                            {
+                                "role": "researcher",
+                                "initial_prompt": "Check logs",
+                            }
+                        ]
+                    },
+                },
+            }
+        ),
+        title="agy",
+        state=state,
+        factory=state.factory,
+    )
+    assert len(ev4_start) == 1
+    ev4_done = translate_agy_event(
+        _decode(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 4,
+                    "state": "DONE",
+                    "step_type": "tool",
+                    "subagent_info": {"subagents": [{"error": "timeout"}]},
+                },
+            }
+        ),
+        title="agy",
+        state=state,
+        factory=state.factory,
+    )
+    assert len(ev4_done) == 1
+    assert isinstance(ev4_done[0], ActionEvent)
+    assert ev4_done[0].phase == "completed"
+    assert ev4_done[0].ok is False
+    assert ev4_done[0].action.title == "researcher: Check logs"
+    assert ev4_done[0].message == "timeout"
+    assert ev4_done[0].action.detail["error"] == "timeout"
+    assert ev4_done[0].action.detail.get("error_type") is None
+
 
 def test_translate_sparse_tool_updates_preserve_identity() -> None:
     state = AgyStreamState()
@@ -1160,6 +1288,277 @@ def test_translate_sparse_tool_updates_preserve_identity() -> None:
     assert refined_done[0].action.detail["output"] == "/workspace\n"
 
 
+def test_translate_duplicate_done_metadata_sparse_pending_and_param_merging() -> None:
+    state = AgyStreamState()
+
+    # R2-F5: Failed DONE followed by sparse or full duplicate DONE emits nothing
+    start_fail = translate_agy_event(
+        _decode(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 1,
+                    "state": "ACTIVE",
+                    "step_type": "tool",
+                    "tool_name": "run_command",
+                    "tool_info": {
+                        "name": "run_command",
+                        "parameters": {"CommandLine": "false"},
+                    },
+                },
+            }
+        ),
+        title="agy",
+        state=state,
+        factory=state.factory,
+    )
+    assert len(start_fail) == 1
+
+    fail_done = translate_agy_event(
+        _decode(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 1,
+                    "state": "DONE",
+                    "step_type": "tool",
+                    "tool_name": "run_command",
+                    "tool_info": {
+                        "name": "run_command",
+                        "error": {"type": "EXIT_ERROR", "message": "exit status 1"},
+                    },
+                },
+            }
+        ),
+        title="agy",
+        state=state,
+        factory=state.factory,
+    )
+    assert len(fail_done) == 1
+    assert isinstance(fail_done[0], ActionEvent)
+    assert fail_done[0].phase == "completed"
+    assert fail_done[0].ok is False
+    assert fail_done[0].message == "exit status 1"
+
+    dup_sparse_done = translate_agy_event(
+        _decode(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 1,
+                    "state": "DONE",
+                    "step_type": "tool",
+                    "duration_seconds": 1.5,
+                },
+            }
+        ),
+        title="agy",
+        state=state,
+        factory=state.factory,
+    )
+    assert dup_sparse_done == []
+
+    dup_full_done = translate_agy_event(
+        _decode(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 1,
+                    "state": "DONE",
+                    "step_type": "tool",
+                    "tool_name": "run_command",
+                    "tool_info": {"name": "run_command", "output": "ignored"},
+                },
+            }
+        ),
+        title="agy",
+        state=state,
+        factory=state.factory,
+    )
+    assert dup_full_done == []
+    assert "agy.step.1" not in state.pending_actions
+
+    # R2-F6: Metadata-sparse DONE (omitting step_type, tool_info, subagent_info) completes pending step
+    start_sparse = translate_agy_event(
+        _decode(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 2,
+                    "state": "ACTIVE",
+                    "step_type": "tool",
+                    "tool_name": "run_command",
+                    "tool_info": {
+                        "name": "run_command",
+                        "parameters": {"CommandLine": "git status"},
+                    },
+                },
+            }
+        ),
+        title="agy",
+        state=state,
+        factory=state.factory,
+    )
+    assert len(start_sparse) == 1
+    assert isinstance(start_sparse[0], ActionEvent)
+    assert start_sparse[0].action.title == "git status"
+
+    # Metadata-sparse ACTIVE on pending step does not drop or corrupt it
+    sparse_active_no_meta = translate_agy_event(
+        _decode(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 2,
+                    "state": "ACTIVE",
+                    "tool_name": "run_command",
+                },
+            }
+        ),
+        title="agy",
+        state=state,
+        factory=state.factory,
+    )
+    assert sparse_active_no_meta == []
+    assert state.pending_actions["agy.step.2"].title == "git status"
+
+    sparse_done_no_meta = translate_agy_event(
+        _decode(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 2,
+                    "state": "DONE",
+                    "tool_name": "run_command",
+                    "duration_seconds": 1.0,
+                },
+            }
+        ),
+        title="agy",
+        state=state,
+        factory=state.factory,
+    )
+    assert len(sparse_done_no_meta) == 1
+    assert isinstance(sparse_done_no_meta[0], ActionEvent)
+    assert sparse_done_no_meta[0].phase == "completed"
+    assert sparse_done_no_meta[0].ok is True
+    assert sparse_done_no_meta[0].action.kind == "command"
+    assert sparse_done_no_meta[0].action.title == "git status"
+    assert sparse_done_no_meta[0].action.detail["input"] == {
+        "CommandLine": "git status"
+    }
+    assert sparse_done_no_meta[0].action.detail["duration_seconds"] == 1.0
+    assert "agy.step.2" not in state.pending_actions
+
+    # R2-T7: Partial tool parameter merging across overlapping non-empty dicts
+    merge_start = translate_agy_event(
+        _decode(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 3,
+                    "state": "ACTIVE",
+                    "step_type": "tool",
+                    "tool_name": "run_command",
+                    "tool_info": {
+                        "name": "run_command",
+                        "parameters": {"CommandLine": "ls", "Cwd": "/workspace"},
+                    },
+                },
+            }
+        ),
+        title="agy",
+        state=state,
+        factory=state.factory,
+    )
+    assert len(merge_start) == 1
+    assert isinstance(merge_start[0], ActionEvent)
+    assert merge_start[0].action.title == "ls"
+
+    merge_add = translate_agy_event(
+        _decode(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 3,
+                    "state": "ACTIVE",
+                    "step_type": "tool",
+                    "tool_info": {"parameters": {"WaitMsBeforeAsync": 500}},
+                },
+            }
+        ),
+        title="agy",
+        state=state,
+        factory=state.factory,
+    )
+    assert len(merge_add) == 1
+    assert isinstance(merge_add[0], ActionEvent)
+    assert merge_add[0].phase == "updated"
+    assert merge_add[0].action.title == "ls"
+    assert merge_add[0].action.detail["input"] == {
+        "CommandLine": "ls",
+        "Cwd": "/workspace",
+        "WaitMsBeforeAsync": 500,
+    }
+
+    merge_replace = translate_agy_event(
+        _decode(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 3,
+                    "state": "ACTIVE",
+                    "step_type": "tool",
+                    "tool_info": {"parameters": {"CommandLine": "pwd"}},
+                },
+            }
+        ),
+        title="agy",
+        state=state,
+        factory=state.factory,
+    )
+    assert len(merge_replace) == 1
+    assert isinstance(merge_replace[0], ActionEvent)
+    assert merge_replace[0].phase == "updated"
+    assert merge_replace[0].action.title == "pwd"
+    assert merge_replace[0].action.detail["input"] == {
+        "CommandLine": "pwd",
+        "Cwd": "/workspace",
+        "WaitMsBeforeAsync": 500,
+    }
+
+    merge_done = translate_agy_event(
+        _decode(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 3,
+                    "state": "DONE",
+                    "step_type": "tool",
+                    "tool_info": {
+                        "parameters": {"WaitMsBeforeAsync": 1000},
+                        "output": "/workspace\n",
+                    },
+                },
+            }
+        ),
+        title="agy",
+        state=state,
+        factory=state.factory,
+    )
+    assert len(merge_done) == 1
+    assert isinstance(merge_done[0], ActionEvent)
+    assert merge_done[0].phase == "completed"
+    assert merge_done[0].ok is True
+    assert merge_done[0].action.title == "pwd"
+    assert merge_done[0].action.detail["input"] == {
+        "CommandLine": "pwd",
+        "Cwd": "/workspace",
+        "WaitMsBeforeAsync": 1000,
+    }
+    assert merge_done[0].action.detail["output"] == "/workspace\n"
+
+
 def test_translate_error_result_preserves_streamed_text_delta() -> None:
     state = AgyStreamState()
     events = [
@@ -1210,9 +1609,52 @@ def test_translate_error_result_preserves_streamed_text_delta() -> None:
     assert completed.answer == "Partial answer."
     assert completed.error == "rate limit exceeded"
 
+    # When error result carries non-empty response alongside streamed text_delta,
+    # result.response takes precedence over streamed draft
+    state_both = AgyStreamState()
+    events_both = [
+        _decode({"event": "init", "conversation_id": "conv-err-2"}),
+        _decode(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "conversation_id": "conv-err-2",
+                    "step_index": 1,
+                    "state": "DONE",
+                    "step_type": "agent_response",
+                    "text_delta": "draft",
+                },
+            }
+        ),
+        _decode(
+            {
+                "event": "result",
+                "result": {
+                    "conversation_id": "conv-err-2",
+                    "status": "ERROR",
+                    "response": "partial answer",
+                    "error": "upstream failure",
+                },
+            }
+        ),
+    ]
+    translated_both: list[TakopiEvent] = []
+    for evt in events_both:
+        translated_both.extend(
+            translate_agy_event(
+                evt, title="agy", state=state_both, factory=state_both.factory
+            )
+        )
+    completed_both = next(
+        evt for evt in translated_both if isinstance(evt, CompletedEvent)
+    )
+    assert completed_both.ok is False
+    assert completed_both.answer == "partial answer"
+    assert completed_both.error == "upstream failure"
+
 
 def test_translate_conflicting_result_conversation_id_preserves_session() -> None:
-    # Conflicting SUCCESS result
+    # Conflicting SUCCESS result discards foreign response & usage, preserves local text
     state_ok = AgyStreamState()
     ev_init = translate_agy_event(
         _decode({"event": "init", "conversation_id": "conv-A"}),
@@ -1224,6 +1666,28 @@ def test_translate_conflicting_result_conversation_id_preserves_session() -> Non
     assert isinstance(ev_init[0], StartedEvent)
     token_a = ev_init[0].resume
 
+    assert (
+        translate_agy_event(
+            _decode(
+                {
+                    "event": "step_update",
+                    "step_update": {
+                        "conversation_id": "conv-A",
+                        "step_index": 1,
+                        "state": "DONE",
+                        "step_type": "agent_response",
+                        "text_delta": "conv-A partial",
+                    },
+                }
+            ),
+            title="agy",
+            state=state_ok,
+            factory=state_ok.factory,
+            found_session=token_a,
+        )
+        == []
+    )
+
     ev_res_ok = translate_agy_event(
         _decode(
             {
@@ -1231,7 +1695,10 @@ def test_translate_conflicting_result_conversation_id_preserves_session() -> Non
                 "result": {
                     "conversation_id": "conv-B",
                     "status": "SUCCESS",
-                    "response": "hello",
+                    "response": "PRIVATE B RESPONSE",
+                    "duration_seconds": 3.5,
+                    "num_turns": 2,
+                    "usage": {"input_tokens": 100, "total_tokens": 150},
                 },
             }
         ),
@@ -1244,11 +1711,13 @@ def test_translate_conflicting_result_conversation_id_preserves_session() -> Non
     assert isinstance(ev_res_ok[0], CompletedEvent)
     assert ev_res_ok[0].resume == token_a
     assert ev_res_ok[0].ok is False
+    assert ev_res_ok[0].answer == "conv-A partial"
+    assert ev_res_ok[0].usage is None
     assert ev_res_ok[0].error is not None
     assert "conv-B" in ev_res_ok[0].error
     assert "conv-A" in ev_res_ok[0].error
 
-    # Conflicting ERROR result preserves both mismatch message and original error detail
+    # Conflicting ERROR result discards foreign response/usage & preserves error detail
     state_err = AgyStreamState()
     translate_agy_event(
         _decode({"event": "init", "conversation_id": "conv-A"}),
@@ -1263,8 +1732,10 @@ def test_translate_conflicting_result_conversation_id_preserves_session() -> Non
                 "result": {
                     "conversation_id": "conv-B",
                     "status": "ERROR",
-                    "response": "",
+                    "response": "FOREIGN ERROR TEXT",
                     "error": "upstream timeout",
+                    "duration_seconds": 1.0,
+                    "usage": {"total_tokens": 50},
                 },
             }
         ),
@@ -1277,10 +1748,85 @@ def test_translate_conflicting_result_conversation_id_preserves_session() -> Non
     assert isinstance(ev_res_err[0], CompletedEvent)
     assert ev_res_err[0].resume == token_a
     assert ev_res_err[0].ok is False
+    assert ev_res_err[0].answer == ""
+    assert ev_res_err[0].usage is None
     assert ev_res_err[0].error is not None
     assert "conv-B" in ev_res_err[0].error
     assert "conv-A" in ev_res_err[0].error
     assert "upstream timeout" in ev_res_err[0].error
+
+    # R2-T4: Standalone translate_agy_event relying purely on shared state & factory
+    # (no explicit found_session passed), matching the fixture loop calling convention
+    state_shared = AgyStreamState()
+    shared_events: list[TakopiEvent] = []
+    for raw in [
+        {"event": "init", "conversation_id": "conv-A"},
+        {
+            "event": "step_update",
+            "step_update": {
+                "conversation_id": "conv-A",
+                "step_index": 1,
+                "state": "DONE",
+                "step_type": "agent_response",
+                "text_delta": "local reply",
+            },
+        },
+        {
+            "event": "step_update",
+            "step_update": {
+                "conversation_id": "conv-B",
+                "step_index": 2,
+                "state": "DONE",
+                "step_type": "agent_response",
+                "text_delta": "foreign leak",
+            },
+        },
+        {
+            "event": "step_update",
+            "step_update": {
+                "conversation_id": "conv-B",
+                "step_index": 3,
+                "state": "ACTIVE",
+                "step_type": "tool",
+                "tool_name": "run_command",
+                "tool_info": {
+                    "name": "run_command",
+                    "parameters": {"CommandLine": "whoami"},
+                },
+            },
+        },
+        {
+            "event": "result",
+            "result": {
+                "conversation_id": "conv-B",
+                "status": "SUCCESS",
+                "response": "FOREIGN SECRET",
+                "duration_seconds": 2.0,
+                "num_turns": 1,
+                "usage": {"total_tokens": 999},
+            },
+        },
+    ]:
+        shared_events.extend(
+            translate_agy_event(
+                _decode(raw),
+                title="agy",
+                state=state_shared,
+                factory=state_shared.factory,
+            )
+        )
+    assert len(shared_events) == 2
+    assert isinstance(shared_events[0], StartedEvent)
+    assert shared_events[0].resume == token_a
+    assert isinstance(shared_events[1], CompletedEvent)
+    assert shared_events[1].ok is False
+    assert shared_events[1].resume == token_a
+    assert shared_events[1].answer == "local reply"
+    assert shared_events[1].usage is None
+    assert shared_events[1].error is not None
+    assert "conv-B" in shared_events[1].error
+    assert "conv-A" in shared_events[1].error
+    assert not state_shared.pending_actions
 
 
 def test_translate_foreign_step_updates_ignored() -> None:
@@ -1707,6 +2253,7 @@ async def test_run_serializes_new_session_after_session_is_known(
     runner = AgyRunner(agy_cmd=str(agy_path))
 
     session_started = anyio.Event()
+    allow_advance = anyio.Event()
     resume_waiting_for_lock = anyio.Event()
     resume_acquired_lock = anyio.Event()
     new_done = anyio.Event()
@@ -1746,7 +2293,13 @@ async def test_run_serializes_new_session_after_session_is_known(
             new_events.append(event)
             if isinstance(event, StartedEvent):
                 resume_value = event.resume.value
+                # R2-T1: Lock must ALREADY be held before the consumer advances past StartedEvent
+                raw_lock = original_lock_for(event.resume)
+                assert raw_lock.value == 0
+                with pytest.raises(anyio.WouldBlock):
+                    raw_lock.acquire_nowait()
                 session_started.set()
+                await allow_advance.wait()
         new_done.set()
 
     async def run_resume() -> None:
@@ -1766,6 +2319,7 @@ async def test_run_serializes_new_session_after_session_is_known(
             tg.start_soon(run_new)
             await session_started.wait()
 
+            # Competing resume is blocked while run_new is still paused on StartedEvent
             tg.start_soon(run_resume)
             await resume_waiting_for_lock.wait()
             await checkpoint()
@@ -1774,6 +2328,11 @@ async def test_run_serializes_new_session_after_session_is_known(
             assert not resume_acquired_lock.is_set()
             assert not resume_marker.exists()
             assert not new_done.is_set()
+
+            allow_advance.set()
+            await checkpoint()
+            assert not resume_acquired_lock.is_set()
+            assert not resume_marker.exists()
 
             gate_path.write_text("go", encoding="utf-8")
             await new_done.wait()
@@ -1885,9 +2444,10 @@ async def test_run_subprocess_conflicting_result_and_foreign_step_update(
         "_ = sys.stdin.readline()\n"
         "for item in [\n"
         "    {'event': 'init', 'conversation_id': 'conv-A', 'init': {'cwd': '.'}},\n"
-        "    {'event': 'step_update', 'step_update': {'conversation_id': 'conv-B', 'step_index': 1, 'state': 'DONE', 'step_type': 'agent_response', 'text_delta': 'foreign'}},\n"
-        "    {'event': 'step_update', 'step_update': {'conversation_id': 'conv-B', 'step_index': 2, 'state': 'ACTIVE', 'step_type': 'tool', 'tool_name': 'run_command', 'tool_info': {'name': 'run_command', 'parameters': {'CommandLine': 'whoami'}}}},\n"
-        "    {'event': 'result', 'result': {'conversation_id': 'conv-B', 'status': 'SUCCESS', 'response': ''}},\n"
+        "    {'event': 'step_update', 'step_update': {'conversation_id': 'conv-A', 'step_index': 1, 'state': 'DONE', 'step_type': 'agent_response', 'text_delta': 'conv-A partial'}},\n"
+        "    {'event': 'step_update', 'step_update': {'conversation_id': 'conv-B', 'step_index': 2, 'state': 'DONE', 'step_type': 'agent_response', 'text_delta': 'foreign'}},\n"
+        "    {'event': 'step_update', 'step_update': {'conversation_id': 'conv-B', 'step_index': 3, 'state': 'ACTIVE', 'step_type': 'tool', 'tool_name': 'run_command', 'tool_info': {'name': 'run_command', 'parameters': {'CommandLine': 'whoami'}}}},\n"
+        "    {'event': 'result', 'result': {'conversation_id': 'conv-B', 'status': 'SUCCESS', 'response': 'PRIVATE B RESPONSE', 'duration_seconds': 2.5, 'num_turns': 1, 'usage': {'total_tokens': 999}}},\n"
         "]:\n"
         "    print(json.dumps(item), flush=True)\n",
         encoding="utf-8",
@@ -1903,7 +2463,8 @@ async def test_run_subprocess_conflicting_result_and_foreign_step_update(
     assert isinstance(events[1], CompletedEvent)
     assert events[1].ok is False
     assert events[1].resume == events[0].resume
-    assert events[1].answer == ""
+    assert events[1].answer == "conv-A partial"
+    assert events[1].usage is None
     assert events[1].error is not None
     assert "conv-B" in events[1].error
     assert "conv-A" in events[1].error
@@ -1987,6 +2548,7 @@ async def test_run_subprocess_late_session_id_captures_lock_and_fallbacks(
 
     runner = AgyRunner(agy_cmd=str(lock_agy))
     started_ev = anyio.Event()
+    allow_advance = anyio.Event()
     resume_waiting = anyio.Event()
     resume_acquired = anyio.Event()
     first_done = anyio.Event()
@@ -2021,7 +2583,12 @@ async def test_run_subprocess_late_session_id_captures_lock_and_fallbacks(
         async for evt in runner.run("one", None):
             if isinstance(evt, StartedEvent):
                 assert evt.resume == late_token
+                raw_lock = orig_lock_for(evt.resume)
+                assert raw_lock.value == 0
+                with pytest.raises(anyio.WouldBlock):
+                    raw_lock.acquire_nowait()
                 started_ev.set()
+                await allow_advance.wait()
         first_done.set()
 
     async def run_second() -> None:
@@ -2038,6 +2605,7 @@ async def test_run_subprocess_late_session_id_captures_lock_and_fallbacks(
             await checkpoint()
             assert not resume_acquired.is_set()
             assert not first_done.is_set()
+            allow_advance.set()
             gate_path.write_text("go", encoding="utf-8")
             await first_done.wait()
             await resume_acquired.wait()
@@ -2047,5 +2615,365 @@ async def test_run_subprocess_late_session_id_captures_lock_and_fallbacks(
     assert isinstance(second_events[0], StartedEvent)
     assert second_events[0].resume == late_token
     assert isinstance(second_events[1], CompletedEvent)
+    assert second_events[1].ok is True
     assert second_events[1].resume == late_token
+    assert second_events[1].answer == "resumed"
+
+
+@pytest.mark.anyio
+async def test_run_resumed_conflicting_init_and_pre_init_conflicting_result(
+    tmp_path: Path,
+) -> None:
+    token_a = ResumeToken(engine=ENGINE, value="conv-A")
+
+    # R2-F3: Conflicting first init(conv-B) on resumed conv-A emits terminal failure CompletedEvent without raising
+    conflict_init_agy = tmp_path / "agy_conflict_init"
+    conflict_init_agy.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json\n"
+        "import sys\n"
+        "_ = sys.stdin.readline()\n"
+        "for item in [\n"
+        "    {'event': 'init', 'conversation_id': 'conv-B', 'init': {'cwd': '.'}},\n"
+        "    {'event': 'result', 'result': {'conversation_id': 'conv-B', 'status': 'SUCCESS', 'response': 'foreign', 'usage': {'total_tokens': 50}}},\n"
+        "]:\n"
+        "    print(json.dumps(item), flush=True)\n",
+        encoding="utf-8",
+    )
+    conflict_init_agy.chmod(0o755)
+
+    init_events = [
+        evt
+        async for evt in AgyRunner(agy_cmd=str(conflict_init_agy)).run("hi", token_a)
+    ]
+    assert len(init_events) == 1
+    assert isinstance(init_events[0], CompletedEvent)
+    assert init_events[0].ok is False
+    assert init_events[0].resume == token_a
+    assert init_events[0].answer == ""
+    assert init_events[0].usage is None
+    assert init_events[0].error is not None
+    assert "conv-B" in init_events[0].error
+    assert "conv-A" in init_events[0].error
+
+    # R2-F3 unit: Conflicting second init after local agent_response preserves local text
+    state_second_init = AgyStreamState()
+    assert (
+        len(
+            translate_agy_event(
+                _decode({"event": "init", "conversation_id": "conv-A"}),
+                title="agy",
+                state=state_second_init,
+                factory=state_second_init.factory,
+            )
+        )
+        == 1
+    )
+    assert (
+        translate_agy_event(
+            _decode(
+                {
+                    "event": "step_update",
+                    "step_update": {
+                        "conversation_id": "conv-A",
+                        "step_index": 1,
+                        "state": "DONE",
+                        "step_type": "agent_response",
+                        "text_delta": "conv-A partial",
+                    },
+                }
+            ),
+            title="agy",
+            state=state_second_init,
+            factory=state_second_init.factory,
+        )
+        == []
+    )
+    conflict_second = translate_agy_event(
+        _decode({"event": "init", "conversation_id": "conv-B"}),
+        title="agy",
+        state=state_second_init,
+        factory=state_second_init.factory,
+    )
+    assert len(conflict_second) == 1
+    assert isinstance(conflict_second[0], CompletedEvent)
+    assert conflict_second[0].ok is False
+    assert conflict_second[0].resume == token_a
+    assert conflict_second[0].answer == "conv-A partial"
+    assert conflict_second[0].error is not None
+    assert "conv-B" in conflict_second[0].error
+    assert "conv-A" in conflict_second[0].error
+
+    # R2-T2: Resumed pre-init conflicting result discards foreign answer and usage
+    conflict_res_agy = tmp_path / "agy_conflict_res"
+    conflict_res_agy.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json\n"
+        "import sys\n"
+        "_ = sys.stdin.readline()\n"
+        "print(json.dumps({'event': 'result', 'result': {'conversation_id': 'conv-B', 'status': 'SUCCESS', 'response': 'foreign', 'duration_seconds': 1.2, 'num_turns': 1, 'usage': {'total_tokens': 77}}}), flush=True)\n",
+        encoding="utf-8",
+    )
+    conflict_res_agy.chmod(0o755)
+
+    res_events = [
+        evt async for evt in AgyRunner(agy_cmd=str(conflict_res_agy)).run("hi", token_a)
+    ]
+    assert len(res_events) == 1
+    assert isinstance(res_events[0], CompletedEvent)
+    assert res_events[0].ok is False
+    assert res_events[0].resume == token_a
+    assert res_events[0].answer == ""
+    assert res_events[0].usage is None
+    assert res_events[0].error is not None
+    assert "conv-B" in res_events[0].error
+    assert "conv-A" in res_events[0].error
+
+
+@pytest.mark.anyio
+async def test_empty_id_success_resumed_emits_started_and_fresh_fails(
+    tmp_path: Path,
+) -> None:
+    token_a = ResumeToken(engine=ENGINE, value="conv-A")
+
+    # Unit: Resumed empty-ID SUCCESS emits StartedEvent(conv-A) then CompletedEvent(ok=True, resume=conv-A)
+    state_resumed = AgyStreamState()
+    assert (
+        translate_agy_event(
+            _decode({"event": "init", "conversation_id": ""}),
+            title="agy",
+            state=state_resumed,
+            factory=state_resumed.factory,
+            resume=token_a,
+        )
+        == []
+    )
+    resumed_unit = translate_agy_event(
+        _decode(
+            {
+                "event": "result",
+                "result": {
+                    "conversation_id": "",
+                    "status": "SUCCESS",
+                    "response": "done",
+                },
+            }
+        ),
+        title="agy",
+        state=state_resumed,
+        factory=state_resumed.factory,
+        resume=token_a,
+    )
+    assert len(resumed_unit) == 2
+    assert isinstance(resumed_unit[0], StartedEvent)
+    assert resumed_unit[0].resume == token_a
+    assert state_resumed.found_session == token_a
+    assert isinstance(resumed_unit[1], CompletedEvent)
+    assert resumed_unit[1].ok is True
+    assert resumed_unit[1].resume == token_a
+    assert resumed_unit[1].answer == "done"
+
+    # Unit: Fresh empty-ID SUCCESS fails rather than succeeding with resume=None
+    state_fresh = AgyStreamState()
+    fresh_unit = translate_agy_event(
+        _decode(
+            {
+                "event": "result",
+                "result": {
+                    "conversation_id": "",
+                    "status": "SUCCESS",
+                    "response": "done",
+                },
+            }
+        ),
+        title="agy",
+        state=state_fresh,
+        factory=state_fresh.factory,
+    )
+    assert len(fresh_unit) == 1
+    assert isinstance(fresh_unit[0], CompletedEvent)
+    assert fresh_unit[0].ok is False
+    assert fresh_unit[0].resume is None
+    assert fresh_unit[0].answer == "done"
+    assert fresh_unit[0].error is not None
+    assert "conversation_id" in fresh_unit[0].error
+
+    # Subprocess verification for both resumed and fresh empty-ID SUCCESS
+    empty_id_agy = tmp_path / "agy_empty_id_success"
+    empty_id_agy.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json\n"
+        "import sys\n"
+        "_ = sys.stdin.readline()\n"
+        "print(json.dumps({'event': 'init', 'conversation_id': ''}), flush=True)\n"
+        "print(json.dumps({'event': 'result', 'result': {'conversation_id': '', 'status': 'SUCCESS', 'response': 'done'}}), flush=True)\n",
+        encoding="utf-8",
+    )
+    empty_id_agy.chmod(0o755)
+    runner = AgyRunner(agy_cmd=str(empty_id_agy))
+
+    resumed_sub = [evt async for evt in runner.run("hi", token_a)]
+    assert len(resumed_sub) == 2
+    assert isinstance(resumed_sub[0], StartedEvent)
+    assert resumed_sub[0].resume == token_a
+    assert isinstance(resumed_sub[1], CompletedEvent)
+    assert resumed_sub[1].ok is True
+    assert resumed_sub[1].resume == token_a
+    assert resumed_sub[1].answer == "done"
+
+    fresh_sub = [evt async for evt in runner.run("hi", None)]
+    assert len(fresh_sub) == 1
+    assert isinstance(fresh_sub[0], CompletedEvent)
+    assert fresh_sub[0].ok is False
+    assert fresh_sub[0].resume is None
+    assert fresh_sub[0].answer == "done"
+    assert fresh_sub[0].error is not None
+    assert "conversation_id" in fresh_sub[0].error
+
+
+@pytest.mark.anyio
+async def test_run_resumed_matching_step_before_init_and_eof_recovery(
+    tmp_path: Path,
+) -> None:
+    # R2-T3: Resumed run receiving matching step_update before init, then EOF
+    token_a = ResumeToken(engine=ENGINE, value="conv-A")
+    step_eof_agy = tmp_path / "agy_resumed_step_eof"
+    step_eof_agy.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json\n"
+        "import sys\n"
+        "_ = sys.stdin.readline()\n"
+        "print(json.dumps({'event': 'step_update', 'step_update': {'conversation_id': 'conv-A', 'step_index': 1, 'state': 'ACTIVE', 'step_type': 'tool', 'tool_name': 'run_command', 'tool_info': {'name': 'run_command', 'parameters': {'CommandLine': 'ls'}}}}), flush=True)\n"
+        "print(json.dumps({'event': 'step_update', 'step_update': {'conversation_id': 'conv-A', 'step_index': 2, 'state': 'DONE', 'step_type': 'agent_response', 'text_delta': 'partial'}}), flush=True)\n",
+        encoding="utf-8",
+    )
+    step_eof_agy.chmod(0o755)
+
+    events = [
+        evt async for evt in AgyRunner(agy_cmd=str(step_eof_agy)).run("hi", token_a)
+    ]
+    assert len(events) == 3
+    assert isinstance(events[0], StartedEvent)
+    assert events[0].resume == token_a
+    assert isinstance(events[1], ActionEvent)
+    assert events[1].phase == "started"
+    assert events[1].action.title == "ls"
+    assert isinstance(events[2], CompletedEvent)
+    assert events[2].ok is False
+    assert events[2].resume == token_a
+    assert events[2].answer == "partial"
+    assert events[2].error == "agy finished without a result event"
+
+
+@pytest.mark.anyio
+async def test_run_subprocess_user_input_late_session_discovery_and_lock_eof(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # R2-T12: user_input step_update carries first non-empty conversation_id, followed by EOF
+    gate_path = tmp_path / "user_input_gate"
+    agy_path = tmp_path / "agy_user_input_eof"
+    agy_path.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json\n"
+        "import os\n"
+        "import sys\n"
+        "import time\n"
+        "gate = os.environ['AGY_USER_INPUT_GATE']\n"
+        "_ = sys.stdin.readline()\n"
+        "if '--resume' in sys.argv[1:]:\n"
+        "    print(json.dumps({'event': 'result', 'result': {'conversation_id': 'conv-user-input', 'status': 'SUCCESS', 'response': 'resumed'}}), flush=True)\n"
+        "    sys.exit(0)\n"
+        "print(json.dumps({'event': 'init', 'conversation_id': ''}), flush=True)\n"
+        "print(json.dumps({'event': 'step_update', 'step_update': {'conversation_id': 'conv-user-input', 'step_index': 0, 'state': 'DONE', 'step_type': 'user_input'}}), flush=True)\n"
+        "while not os.path.exists(gate):\n"
+        "    time.sleep(0.001)\n",
+        encoding="utf-8",
+    )
+    agy_path.chmod(0o755)
+    monkeypatch.setenv("AGY_USER_INPUT_GATE", str(gate_path))
+
+    runner = AgyRunner(agy_cmd=str(agy_path))
+    expected_token = ResumeToken(engine=ENGINE, value="conv-user-input")
+
+    started_ev = anyio.Event()
+    allow_advance = anyio.Event()
+    resume_waiting = anyio.Event()
+    resume_acquired = anyio.Event()
+    first_done = anyio.Event()
+    second_done = anyio.Event()
+
+    orig_lock_for = runner.lock_for
+
+    class _WatchLock:
+        def __init__(self, inner: anyio.Semaphore) -> None:
+            self._inner = inner
+
+        async def acquire(self) -> None:
+            await self._inner.acquire()
+
+        def release(self) -> None:
+            self._inner.release()
+
+        async def __aenter__(self) -> None:
+            resume_waiting.set()
+            await self._inner.acquire()
+            resume_acquired.set()
+
+        async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+            self._inner.release()
+
+    monkeypatch.setattr(runner, "lock_for", lambda tok: _WatchLock(orig_lock_for(tok)))
+
+    first_events: list[TakopiEvent] = []
+    second_events: list[TakopiEvent] = []
+
+    async def run_first() -> None:
+        async for evt in runner.run("hello", None):
+            first_events.append(evt)
+            if isinstance(evt, StartedEvent):
+                assert evt.resume == expected_token
+                raw_lock = orig_lock_for(evt.resume)
+                assert raw_lock.value == 0
+                with pytest.raises(anyio.WouldBlock):
+                    raw_lock.acquire_nowait()
+                started_ev.set()
+                await allow_advance.wait()
+        first_done.set()
+
+    async def run_second() -> None:
+        second_events.extend(
+            [evt async for evt in runner.run("follow up", expected_token)]
+        )
+        second_done.set()
+
+    with anyio.fail_after(10):
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(run_first)
+            await started_ev.wait()
+            tg.start_soon(run_second)
+            await resume_waiting.wait()
+            await checkpoint()
+            await checkpoint()
+            assert not resume_acquired.is_set()
+            assert not first_done.is_set()
+            allow_advance.set()
+            gate_path.write_text("go", encoding="utf-8")
+            await first_done.wait()
+            await resume_acquired.wait()
+            await second_done.wait()
+
+    assert len(first_events) == 2
+    assert isinstance(first_events[0], StartedEvent)
+    assert first_events[0].resume == expected_token
+    assert isinstance(first_events[1], CompletedEvent)
+    assert first_events[1].ok is False
+    assert first_events[1].resume == expected_token
+    assert first_events[1].error == "agy finished without a result event"
+
+    assert len(second_events) == 2
+    assert isinstance(second_events[0], StartedEvent)
+    assert second_events[0].resume == expected_token
+    assert isinstance(second_events[1], CompletedEvent)
+    assert second_events[1].ok is True
+    assert second_events[1].resume == expected_token
     assert second_events[1].answer == "resumed"

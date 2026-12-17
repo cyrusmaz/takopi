@@ -78,8 +78,18 @@ def test_agy_schema_decodes_structured_and_string_tool_errors() -> None:
     assert err.type == "PERMISSION_DENIED"
     assert err.message == "denied"
 
+    message_only_evt = agy_schema.decode_event(
+        '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","error":{"message":"disk full"}}}}'
+    )
+    assert isinstance(message_only_evt, agy_schema.StepUpdateEvent)
+    assert message_only_evt.step_update.tool_info is not None
+    msg_err = message_only_evt.step_update.tool_info.error
+    assert isinstance(msg_err, agy_schema.ToolError)
+    assert msg_err.type is None
+    assert msg_err.message == "disk full"
+
     string_evt = agy_schema.decode_event(
-        '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","error":"plain error"}}}'
+        '{"event":"step_update","step_update":{"step_index":3,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","error":"plain error"}}}'
     )
     assert isinstance(string_evt, agy_schema.StepUpdateEvent)
     assert string_evt.step_update.tool_info is not None

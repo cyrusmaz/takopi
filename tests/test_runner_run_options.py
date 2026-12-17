@@ -135,3 +135,67 @@ def test_agy_run_options_override_model_and_reasoning_fresh_and_resumed() -> Non
     assert resumed_args[resumed_args.index("--effort") + 1] == "none"
     assert resumed_args.count("--model") == 1
     assert resumed_args.count("--effort") == 1
+
+
+def test_agy_run_options_do_not_mutate_runner_and_support_single_or_no_defaults() -> (
+    None
+):
+    runner = AgyRunner(
+        agy_cmd="agy",
+        model="Gemini 4 Carbon (Medium)",
+        effort="high",
+    )
+
+    # Single-field model override keeps configured effort default
+    with apply_run_options(EngineRunOptions(model="Gemini 4 Neon (High)")):
+        model_only_args = runner.build_args(
+            "hi", None, state=runner.new_state("hi", None)
+        )
+    assert model_only_args[model_only_args.index("--model") + 1] == (
+        "Gemini 4 Neon (High)"
+    )
+    assert model_only_args[model_only_args.index("--effort") + 1] == "high"
+
+    # Single-field reasoning override keeps configured model default
+    with apply_run_options(EngineRunOptions(reasoning="low")):
+        effort_only_args = runner.build_args(
+            "hi", None, state=runner.new_state("hi", None)
+        )
+    assert effort_only_args[effort_only_args.index("--model") + 1] == (
+        "Gemini 4 Carbon (Medium)"
+    )
+    assert effort_only_args[effort_only_args.index("--effort") + 1] == "low"
+
+    # Subsequent unoverridden call on the same runner sees original defaults (no mutation)
+    default_args = runner.build_args("hi", None, state=runner.new_state("hi", None))
+    assert default_args[default_args.index("--model") + 1] == "Gemini 4 Carbon (Medium)"
+    assert default_args[default_args.index("--effort") + 1] == "high"
+    assert runner.model == "Gemini 4 Carbon (Medium)"
+    assert runner.effort == "high"
+
+    # Runner with no configured defaults applies overrides cleanly without leaking
+    bare_runner = AgyRunner(agy_cmd="agy", model=None, effort=None)
+    bare_before = bare_runner.build_args(
+        "hi", None, state=bare_runner.new_state("hi", None)
+    )
+    assert "--model" not in bare_before
+    assert "--effort" not in bare_before
+
+    with apply_run_options(
+        EngineRunOptions(model="Gemini 4 Neon (High)", reasoning="xhigh")
+    ):
+        bare_overridden = bare_runner.build_args(
+            "hi", None, state=bare_runner.new_state("hi", None)
+        )
+    assert bare_overridden[bare_overridden.index("--model") + 1] == (
+        "Gemini 4 Neon (High)"
+    )
+    assert bare_overridden[bare_overridden.index("--effort") + 1] == "xhigh"
+
+    bare_after = bare_runner.build_args(
+        "hi", None, state=bare_runner.new_state("hi", None)
+    )
+    assert "--model" not in bare_after
+    assert "--effort" not in bare_after
+    assert bare_runner.model is None
+    assert bare_runner.effort is None

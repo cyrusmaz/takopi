@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
+from fractions import Fraction
 import json
 import math
 from pathlib import Path
@@ -33,11 +34,26 @@ _RESUME_RE = re.compile(
     r"(?im)^[ \t]*`?agy[ \t]+(?:--resume|--conversation|-r)[ \t]+(?P<token>[^`\s]+)`?[ \t]*\r?$"
 )
 
+_MAX_GO_DURATION_NS = (1 << 63) - 1
+_NS_PER_SECOND = 1_000_000_000
+_GO_DURATION_UNIT_NS: dict[str, int] = {
+    "ns": 1,
+    "us": 1_000,
+    "\u00b5s": 1_000,
+    "\u03bcs": 1_000,
+    "ms": 1_000_000,
+    "s": _NS_PER_SECOND,
+    "m": 60 * _NS_PER_SECOND,
+    "h": 3600 * _NS_PER_SECOND,
+}
+_GO_DURATION_ZERO_RE = re.compile(r"^\+?0$", re.ASCII)
 _GO_DURATION_PART_RE = re.compile(
-    r"(?P<num>(?:\d+(?:\.\d*)?|\.\d+))(?P<unit>ns|us|µs|μs|ms|s|m|h)"
+    r"(?P<num>(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+))(?P<unit>ns|us|µs|μs|ms|s|m|h)",
+    re.ASCII,
 )
 _GO_DURATION_RE = re.compile(
-    r"^\+?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:ns|us|µs|μs|ms|s|m|h))+$"
+    r"^\+?(?:(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:ns|us|µs|μs|ms|s|m|h))+$",
+    re.ASCII,
 )
 
 _VALID_MODES = frozenset({"accept-edits", "auto", "plan"})
@@ -91,6 +107,7 @@ class AgyStreamState:
     factory: EventFactory = field(default_factory=lambda: EventFactory(ENGINE))
     found_session: ResumeToken | None = None
     pending_actions: dict[str, Action] = field(default_factory=dict)
+    completed_actions: set[str] = field(default_factory=set)
     last_assistant_text: str | None = None
     assistant_step_index: int | None = None
     assistant_text_chunks: list[str] = field(default_factory=list)
@@ -352,15 +369,19 @@ def _translate_step_update(
             state.last_assistant_text = "".join(state.assistant_text_chunks)
         return []
 
+    action_id = f"agy.step.{update.step_index}"
+    if action_id in state.completed_actions:
+        return []
+
     is_tool_step = (
         step_type == "tool"
         or update.tool_info is not None
         or update.subagent_info is not None
+        or action_id in state.pending_actions
     )
     if not is_tool_step:
         return []
 
-    action_id = f"agy.step.{update.step_index}"
     tool_info = update.tool_info
     subagent_info = update.subagent_info
     step_state = (update.state or "").upper()
@@ -517,6 +538,7 @@ def _translate_step_update(
 
     ok = error_text is None
     detail["is_error"] = not ok
+    state.completed_actions.add(action_id)
 
     events.append(
         factory.action_completed(
@@ -562,13 +584,21 @@ def translate_agy_event(
             if not conversation_id:
                 return []
             token = ResumeToken(engine=ENGINE, value=conversation_id)
+            active = _active_session(state, factory, found_session, resume)
+            if active is not None and active != token:
+                return [
+                    factory.completed_error(
+                        error=(
+                            f"agy init conversation_id {conversation_id!r} "
+                            f"does not match session {active.value!r}"
+                        ),
+                        answer=state.last_assistant_text or "",
+                        resume=active,
+                    )
+                ]
             started = _started_session(state, factory, found_session)
             if started is not None:
-                if started == token:
-                    return []
-                raise RuntimeError(
-                    f"resume token mismatch: {started.value} vs {token.value}"
-                )
+                return []
             meta: dict[str, Any] = {}
             model: str | None = None
             if init is not None:
@@ -609,10 +639,6 @@ def translate_agy_event(
         case agy_schema.ResultEvent(result=result):
             status = (result.status or "").upper()
             status_ok = status == "SUCCESS"
-            result_text = result.response or ""
-            if not result_text and state.last_assistant_text:
-                result_text = state.last_assistant_text
-
             session_id = (
                 result.conversation_id
                 if isinstance(result.conversation_id, str) and result.conversation_id
@@ -628,6 +654,8 @@ def translate_agy_event(
                 and session_id != active.value
             ):
                 completed_resume: ResumeToken | None = active
+                result_text = state.last_assistant_text or ""
+                usage: dict[str, Any] | None = None
                 mismatch = (
                     f"agy result conversation_id {session_id!r} "
                     f"does not match session {active.value!r}"
@@ -640,8 +668,8 @@ def translate_agy_event(
                 else:
                     error = mismatch
             else:
-                ok = status_ok
-                error = None if ok else _extract_error(result)
+                result_text = result.response or state.last_assistant_text or ""
+                usage = _usage_payload(result) or None
                 if session_id is not None:
                     token = (
                         active
@@ -652,10 +680,25 @@ def translate_agy_event(
                         prefix.append(factory.started(token, title=title))
                         state.found_session = token
                     completed_resume = token
+                    ok = status_ok
+                    error = None if ok else _extract_error(result)
+                elif status_ok:
+                    if active is not None:
+                        if started is None:
+                            prefix.append(factory.started(active, title=title))
+                            state.found_session = active
+                        completed_resume = active
+                        ok = True
+                        error = None
+                    else:
+                        completed_resume = None
+                        ok = False
+                        error = "agy finished without a conversation_id"
                 else:
                     completed_resume = active
+                    ok = False
+                    error = _extract_error(result)
 
-            usage = _usage_payload(result)
             return [
                 *prefix,
                 factory.completed(
@@ -663,7 +706,7 @@ def translate_agy_event(
                     answer=result_text,
                     resume=completed_resume,
                     error=error,
-                    usage=usage or None,
+                    usage=usage,
                 ),
             ]
 
@@ -904,29 +947,61 @@ def _optional_bool(
 
 
 def _format_numeric_timeout(value: int | float, config_path: Path) -> str:
-    if not math.isfinite(value) or value <= 0:
+    if not math.isfinite(value) or value < 0:
         raise ConfigError(
-            f"Invalid `agy.print_timeout` in {config_path}; expected a positive finite duration."
+            f"Invalid `agy.print_timeout` in {config_path}; expected a non-negative finite duration."
         )
+    if value == 0:
+        return "0s"
     if isinstance(value, int):
+        if value * _NS_PER_SECOND > _MAX_GO_DURATION_NS:
+            raise ConfigError(
+                f"Invalid `agy.print_timeout` in {config_path}; duration exceeds Go time.Duration max."
+            )
         return f"{value}s"
-    normalized = Decimal(str(value)).normalize()
+    dec = Decimal(str(value))
+    if dec * _NS_PER_SECOND > _MAX_GO_DURATION_NS:
+        raise ConfigError(
+            f"Invalid `agy.print_timeout` in {config_path}; duration exceeds Go time.Duration max."
+        )
+    normalized = dec.normalize()
     return f"{format(normalized, 'f')}s"
 
 
 def _validate_go_duration(value: str, config_path: Path) -> str:
+    if _GO_DURATION_ZERO_RE.fullmatch(value):
+        return value
     if not _GO_DURATION_RE.fullmatch(value):
         raise ConfigError(
-            f"Invalid `agy.print_timeout` in {config_path}; expected a valid Go duration (e.g. '30s', '1m30s')."
+            f"Invalid `agy.print_timeout` in {config_path}; expected a valid Go duration (e.g. '30s', '1m30s', '0s')."
         )
-    has_positive = any(
-        Decimal(match.group("num")) > 0
-        for match in _GO_DURATION_PART_RE.finditer(value)
-    )
-    if not has_positive:
-        raise ConfigError(
-            f"Invalid `agy.print_timeout` in {config_path}; expected a positive duration."
-        )
+    total_ns = Fraction(0)
+    for match in _GO_DURATION_PART_RE.finditer(value):
+        num_str = match.group("num")
+        unit_ns = _GO_DURATION_UNIT_NS[match.group("unit")]
+        if "." in num_str:
+            int_part, frac_part = num_str.split(".", 1)
+        else:
+            int_part, frac_part = num_str, ""
+        stripped_int = int_part.lstrip("0")
+        if len(stripped_int) > 19:
+            raise ConfigError(
+                f"Invalid `agy.print_timeout` in {config_path}; duration exceeds Go time.Duration max."
+            )
+        int_val = int(stripped_int) if stripped_int else 0
+        if int_val * unit_ns > _MAX_GO_DURATION_NS:
+            raise ConfigError(
+                f"Invalid `agy.print_timeout` in {config_path}; duration exceeds Go time.Duration max."
+            )
+        part_ns = Fraction(int_val * unit_ns)
+        trimmed_frac = frac_part.rstrip("0")
+        if trimmed_frac:
+            part_ns += Fraction(int(trimmed_frac) * unit_ns, 10 ** len(trimmed_frac))
+        total_ns += part_ns
+        if total_ns > _MAX_GO_DURATION_NS:
+            raise ConfigError(
+                f"Invalid `agy.print_timeout` in {config_path}; duration exceeds Go time.Duration max."
+            )
     return value
 
 
