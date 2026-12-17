@@ -48,6 +48,11 @@ nav = [
     { "Telegram transport" = "reference/transports/telegram.md" },
     { "Runners" = [
       { "Overview" = "reference/runners/index.md" },
+      { "Agy" = [
+        { "Runner" = "reference/runners/agy/runner.md" },
+        { "Stream JSON cheatsheet" = "reference/runners/agy/stream-json-cheatsheet.md" },
+        { "Takopi events" = "reference/runners/agy/takopi-events.md" },
+      ] },
       { "Claude" = [
         { "Runner" = "reference/runners/claude/runner.md" },
         { "Stream JSON cheatsheet" = "reference/runners/claude/stream-json-cheatsheet.md" },
