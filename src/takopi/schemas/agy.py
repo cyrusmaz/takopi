@@ -23,11 +23,16 @@ class InitPayload(msgspec.Struct, forbid_unknown_fields=False):
     agent: str | None = None
 
 
+class ToolError(msgspec.Struct, forbid_unknown_fields=False):
+    type: str | None = None
+    message: str | None = None
+
+
 class ToolInfo(msgspec.Struct, forbid_unknown_fields=False):
     name: str | None = None
     parameters: dict[str, Any] | None = None
     output: Any = None
-    error: str | None = None
+    error: ToolError | str | None = None
 
 
 class StepUpdatePayload(msgspec.Struct, forbid_unknown_fields=False):

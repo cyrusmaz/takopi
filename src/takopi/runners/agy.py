@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-import json
-import re
-import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from decimal import Decimal
+import json
+import math
 from pathlib import Path
+import re
+import shutil
 from typing import Any
 
 import msgspec
@@ -28,10 +30,39 @@ logger = get_logger(__name__)
 ENGINE: EngineId = "agy"
 
 _RESUME_RE = re.compile(
-    r"(?im)^\s*`?agy\s+(?:--resume|--conversation|-r)\s+(?P<token>[^`\s]+)`?\s*$"
+    r"(?im)^[ \t]*`?agy[ \t]+(?:--resume|--conversation|-r)[ \t]+(?P<token>[^`\s]+)`?[ \t]*\r?$"
+)
+
+_GO_DURATION_PART_RE = re.compile(
+    r"(?P<num>(?:\d+(?:\.\d*)?|\.\d+))(?P<unit>ns|us|µs|μs|ms|s|m|h)"
+)
+_GO_DURATION_RE = re.compile(
+    r"^\+?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:ns|us|µs|μs|ms|s|m|h))+$"
 )
 
 _VALID_MODES = frozenset({"accept-edits", "auto", "plan"})
+
+_SUBAGENT_ROLE_KEYS: tuple[str, ...] = (
+    "role",
+    "Role",
+    "type_name",
+    "TypeName",
+    "agent",
+    "Agent",
+    "name",
+    "Name",
+)
+
+_SUBAGENT_DESC_KEYS: tuple[str, ...] = (
+    "initial_prompt",
+    "InitialPrompt",
+    "description",
+    "Description",
+    "prompt",
+    "Prompt",
+    "task",
+    "Task",
+)
 
 _AGY_PATH_KEYS: tuple[str, ...] = (
     "Path",
@@ -58,6 +89,7 @@ _FILE_CHANGE_TOOLS = frozenset(
 @dataclass(slots=True)
 class AgyStreamState:
     factory: EventFactory = field(default_factory=lambda: EventFactory(ENGINE))
+    found_session: ResumeToken | None = None
     pending_actions: dict[str, Action] = field(default_factory=dict)
     last_assistant_text: str | None = None
     assistant_step_index: int | None = None
@@ -78,6 +110,118 @@ def _first_str(
     return None
 
 
+def _subagent_entries(mapping: Mapping[str, Any] | None) -> list[Mapping[str, Any]]:
+    if mapping is None:
+        return []
+    raw = mapping.get("subagents")
+    if raw is None:
+        raw = mapping.get("Subagents")
+    if not isinstance(raw, list):
+        return []
+    return [item for item in raw if isinstance(item, Mapping)]
+
+
+def _subagent_title(
+    tool_name: str,
+    tool_input: Mapping[str, Any],
+    subagent_info: Mapping[str, Any] | None,
+) -> str:
+    info_entries = _subagent_entries(subagent_info)
+    input_entries = _subagent_entries(tool_input)
+    count = max(len(info_entries), len(input_entries))
+    if count > 0:
+        labels: list[str] = []
+        for idx in range(count):
+            info_entry = info_entries[idx] if idx < len(info_entries) else None
+            input_entry = input_entries[idx] if idx < len(input_entries) else None
+            role = _first_str(info_entry, _SUBAGENT_ROLE_KEYS) or _first_str(
+                input_entry, _SUBAGENT_ROLE_KEYS
+            )
+            desc = _first_str(info_entry, _SUBAGENT_DESC_KEYS) or _first_str(
+                input_entry, _SUBAGENT_DESC_KEYS
+            )
+            if role and desc:
+                labels.append(f"{role}: {desc}")
+            elif role or desc:
+                labels.append(role or desc or "")
+        if len(labels) == 1:
+            return labels[0]
+        if len(labels) > 1:
+            return f"{labels[0]} (+{len(labels) - 1} more)"
+
+    role = _first_str(tool_input, _SUBAGENT_ROLE_KEYS) or _first_str(
+        subagent_info, _SUBAGENT_ROLE_KEYS
+    )
+    desc = _first_str(tool_input, _SUBAGENT_DESC_KEYS) or _first_str(
+        subagent_info, _SUBAGENT_DESC_KEYS
+    )
+    if role and desc:
+        return f"{role}: {desc}"
+    return role or desc or tool_name or "subagent"
+
+
+def _merge_subagent_info(
+    prev: dict[str, Any] | None,
+    incoming: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    if prev is None:
+        return dict(incoming) if incoming is not None else None
+    if incoming is None:
+        return dict(prev)
+    merged = {**prev, **incoming}
+    prev_list = prev.get("subagents")
+    inc_list = incoming.get("subagents")
+    if isinstance(prev_list, list) and isinstance(inc_list, list):
+        combined: list[Any] = []
+        for idx in range(max(len(prev_list), len(inc_list))):
+            old_item = prev_list[idx] if idx < len(prev_list) else None
+            new_item = inc_list[idx] if idx < len(inc_list) else None
+            if isinstance(old_item, dict) and isinstance(new_item, dict):
+                combined.append({**old_item, **new_item})
+            elif new_item is not None:
+                combined.append(new_item)
+            else:
+                combined.append(old_item)
+        merged["subagents"] = combined
+    return merged
+
+
+def _format_tool_error(
+    error: agy_schema.ToolError | str,
+) -> tuple[str, str | None]:
+    if isinstance(error, agy_schema.ToolError):
+        msg = error.message.strip() if isinstance(error.message, str) else ""
+        err_type = error.type.strip() if isinstance(error.type, str) else ""
+        return (msg or err_type or "tool error"), (err_type or None)
+    cleaned = error.strip()
+    return (cleaned or "tool error"), None
+
+
+def _extract_subagent_error(
+    subagent_info: Mapping[str, Any],
+) -> tuple[str, str | None] | None:
+    raw = subagent_info.get("error")
+    if raw is not None:
+        if isinstance(raw, str):
+            return (raw.strip() or "subagent error"), None
+        if isinstance(raw, Mapping):
+            msg = _first_str(raw, ("message", "Message"))
+            err_type = _first_str(raw, ("type", "Type"))
+            return (msg or err_type or "subagent error"), err_type
+        return str(raw), None
+    for entry in _subagent_entries(subagent_info):
+        entry_err = entry.get("error")
+        if entry_err is not None:
+            if isinstance(entry_err, str):
+                return (entry_err.strip() or "subagent error"), None
+            if isinstance(entry_err, Mapping):
+                msg = _first_str(entry_err, ("message", "Message"))
+                err_type = _first_str(entry_err, ("type", "Type"))
+                return (msg or err_type or "subagent error"), err_type
+            return str(entry_err), None
+    return None
+
+
 def _tool_kind_and_title(
     tool_name: str,
     tool_input: Mapping[str, Any],
@@ -90,19 +234,7 @@ def _tool_kind_and_title(
         "invoke_subagent",
         "browser_subagent",
     }:
-        role = _first_str(tool_input, ("Role", "role", "Agent", "agent")) or _first_str(
-            subagent_info, ("role", "Role", "agent", "Agent", "name", "Name")
-        )
-        desc = _first_str(
-            tool_input,
-            ("Description", "description", "Prompt", "prompt", "Task", "task"),
-        ) or _first_str(
-            subagent_info,
-            ("description", "Description", "prompt", "Prompt", "task", "Task"),
-        )
-        if role and desc:
-            return "subagent", f"{role}: {desc}"
-        return "subagent", role or desc or tool_name or "subagent"
+        return "subagent", _subagent_title(tool_name, tool_input, subagent_info)
 
     if name_lower == "run_command":
         command = _first_str(
@@ -233,11 +365,9 @@ def _translate_step_update(
     subagent_info = update.subagent_info
     step_state = (update.state or "").upper()
 
-    raw_name = (
-        (tool_info.name if tool_info is not None and tool_info.name else None)
-        or update.tool_name
-        or ("subagent" if subagent_info is not None else "tool")
-    )
+    explicit_name = (
+        tool_info.name if tool_info is not None and tool_info.name else None
+    ) or (update.tool_name if update.tool_name else None)
     raw_input = (
         dict(tool_info.parameters)
         if tool_info is not None and isinstance(tool_info.parameters, dict)
@@ -247,11 +377,16 @@ def _translate_step_update(
     if step_state != "DONE":
         existing = state.pending_actions.get(action_id)
         if existing is None:
+            effective_name = explicit_name or (
+                "subagent" if subagent_info is not None else "tool"
+            )
             action = _tool_action(
                 action_id=action_id,
-                tool_name=raw_name,
+                tool_name=effective_name,
                 tool_input=raw_input,
-                subagent_info=subagent_info,
+                subagent_info=dict(subagent_info)
+                if subagent_info is not None
+                else None,
             )
             state.pending_actions[action_id] = action
             return [
@@ -263,19 +398,32 @@ def _translate_step_update(
                 )
             ]
 
-        merged_input = raw_input or (
+        prev_name = (
+            existing.detail.get("name")
+            if isinstance(existing.detail.get("name"), str)
+            and existing.detail.get("name")
+            else None
+        )
+        prev_input = (
             dict(existing.detail["input"])
             if isinstance(existing.detail.get("input"), dict)
             else {}
         )
-        merged_subagent = subagent_info or (
+        prev_subagent = (
             existing.detail.get("subagent_info")
             if isinstance(existing.detail.get("subagent_info"), dict)
             else None
         )
+        merged_input = {**prev_input, **raw_input} if raw_input else prev_input
+        merged_subagent = _merge_subagent_info(prev_subagent, subagent_info)
+        effective_name = (
+            explicit_name
+            or prev_name
+            or ("subagent" if merged_subagent is not None else "tool")
+        )
         action = _tool_action(
             action_id=action_id,
-            tool_name=raw_name or str(existing.detail.get("name") or "tool"),
+            tool_name=effective_name,
             tool_input=merged_input,
             subagent_info=merged_subagent,
         )
@@ -291,34 +439,56 @@ def _translate_step_update(
             )
         ]
 
+    events: list[TakopiEvent] = []
     pending = state.pending_actions.pop(action_id, None)
     if pending is not None:
-        merged_input = raw_input or (
+        prev_name = (
+            pending.detail.get("name")
+            if isinstance(pending.detail.get("name"), str)
+            and pending.detail.get("name")
+            else None
+        )
+        prev_input = (
             dict(pending.detail["input"])
             if isinstance(pending.detail.get("input"), dict)
             else {}
         )
-        merged_subagent = subagent_info or (
+        prev_subagent = (
             pending.detail.get("subagent_info")
             if isinstance(pending.detail.get("subagent_info"), dict)
             else None
         )
-        effective_name = raw_name or str(pending.detail.get("name") or "tool")
-        if raw_input or (subagent_info is not None and pending.kind != "subagent"):
-            action = _tool_action(
-                action_id=action_id,
-                tool_name=effective_name,
-                tool_input=merged_input,
-                subagent_info=merged_subagent,
-            )
-        else:
-            action = pending
-    else:
+        merged_input = {**prev_input, **raw_input} if raw_input else prev_input
+        merged_subagent = _merge_subagent_info(prev_subagent, subagent_info)
+        effective_name = (
+            explicit_name
+            or prev_name
+            or ("subagent" if merged_subagent is not None else "tool")
+        )
         action = _tool_action(
             action_id=action_id,
-            tool_name=raw_name,
+            tool_name=effective_name,
+            tool_input=merged_input,
+            subagent_info=merged_subagent,
+        )
+    else:
+        effective_name = explicit_name or (
+            "subagent" if subagent_info is not None else "tool"
+        )
+        merged_subagent = dict(subagent_info) if subagent_info is not None else None
+        action = _tool_action(
+            action_id=action_id,
+            tool_name=effective_name,
             tool_input=raw_input,
-            subagent_info=subagent_info,
+            subagent_info=merged_subagent,
+        )
+        events.append(
+            factory.action_started(
+                action_id=action.id,
+                kind=action.kind,
+                title=action.title,
+                detail=dict(action.detail),
+            )
         )
 
     detail = dict(action.detail)
@@ -326,24 +496,29 @@ def _translate_step_update(
         detail["duration_seconds"] = update.duration_seconds
 
     error_text: str | None = None
+    error_type: str | None = None
     if tool_info is not None:
         if tool_info.output is not None:
             detail["output"] = tool_info.output
-        if isinstance(tool_info.error, str) and tool_info.error:
-            error_text = tool_info.error
-            detail["error"] = tool_info.error
-    if subagent_info is not None:
-        detail["subagent_info"] = subagent_info
+        if tool_info.error is not None:
+            error_text, error_type = _format_tool_error(tool_info.error)
+            detail["error"] = error_text
+            if error_type is not None:
+                detail["error_type"] = error_type
+    if merged_subagent is not None:
+        detail["subagent_info"] = merged_subagent
         if error_text is None:
-            subagent_error = subagent_info.get("error")
-            if isinstance(subagent_error, str) and subagent_error:
-                error_text = subagent_error
-                detail["error"] = subagent_error
+            subagent_err = _extract_subagent_error(merged_subagent)
+            if subagent_err is not None:
+                error_text, error_type = subagent_err
+                detail["error"] = error_text
+                if error_type is not None:
+                    detail["error_type"] = error_type
 
     ok = error_text is None
     detail["is_error"] = not ok
 
-    return [
+    events.append(
         factory.action_completed(
             action_id=action.id,
             kind=action.kind,
@@ -352,7 +527,25 @@ def _translate_step_update(
             detail=detail,
             message=error_text,
         )
-    ]
+    )
+    return events
+
+
+def _started_session(
+    state: AgyStreamState,
+    factory: EventFactory,
+    found_session: ResumeToken | None,
+) -> ResumeToken | None:
+    return found_session or state.found_session or factory.resume
+
+
+def _active_session(
+    state: AgyStreamState,
+    factory: EventFactory,
+    found_session: ResumeToken | None,
+    resume: ResumeToken | None,
+) -> ResumeToken | None:
+    return found_session or state.found_session or factory.resume or resume
 
 
 def translate_agy_event(
@@ -368,6 +561,14 @@ def translate_agy_event(
         case agy_schema.InitEvent(conversation_id=conversation_id, init=init):
             if not conversation_id:
                 return []
+            token = ResumeToken(engine=ENGINE, value=conversation_id)
+            started = _started_session(state, factory, found_session)
+            if started is not None:
+                if started == token:
+                    return []
+                raise RuntimeError(
+                    f"resume token mismatch: {started.value} vs {token.value}"
+                )
             meta: dict[str, Any] = {}
             model: str | None = None
             if init is not None:
@@ -376,38 +577,94 @@ def translate_agy_event(
                     if value is not None:
                         meta[key] = value
                 model = init.model
-            token = ResumeToken(engine=ENGINE, value=conversation_id)
             event_title = model if isinstance(model, str) and model else title
-            return [factory.started(token, title=event_title, meta=meta or None)]
+            started_evt = factory.started(token, title=event_title, meta=meta or None)
+            state.found_session = token
+            return [started_evt]
 
         case agy_schema.StepUpdateEvent(step_update=update):
-            return _translate_step_update(update, state=state, factory=factory)
+            update_cid = (
+                update.conversation_id
+                if isinstance(update.conversation_id, str) and update.conversation_id
+                else None
+            )
+            active = _active_session(state, factory, found_session, resume)
+            if (
+                active is not None
+                and update_cid is not None
+                and update_cid != active.value
+            ):
+                return []
+
+            prefix: list[TakopiEvent] = []
+            started = _started_session(state, factory, found_session)
+            if started is None and update_cid is not None:
+                token = ResumeToken(engine=ENGINE, value=update_cid)
+                prefix.append(factory.started(token, title=title))
+                state.found_session = token
+
+            step_events = _translate_step_update(update, state=state, factory=factory)
+            return [*prefix, *step_events]
 
         case agy_schema.ResultEvent(result=result):
             status = (result.status or "").upper()
-            ok = status == "SUCCESS"
+            status_ok = status == "SUCCESS"
             result_text = result.response or ""
-            if ok and not result_text and state.last_assistant_text:
+            if not result_text and state.last_assistant_text:
                 result_text = state.last_assistant_text
 
-            session_id = result.conversation_id
-            if isinstance(session_id, str) and session_id:
-                completed_resume: ResumeToken | None = ResumeToken(
-                    engine=ENGINE, value=session_id
-                )
-            else:
-                completed_resume = found_session or resume or factory.resume
+            session_id = (
+                result.conversation_id
+                if isinstance(result.conversation_id, str) and result.conversation_id
+                else None
+            )
+            active = _active_session(state, factory, found_session, resume)
+            started = _started_session(state, factory, found_session)
+            prefix = []
 
-            error = None if ok else _extract_error(result)
+            if (
+                active is not None
+                and session_id is not None
+                and session_id != active.value
+            ):
+                completed_resume: ResumeToken | None = active
+                mismatch = (
+                    f"agy result conversation_id {session_id!r} "
+                    f"does not match session {active.value!r}"
+                )
+                ok = False
+                if isinstance(result.error, str) and result.error:
+                    error: str | None = f"{mismatch}: {result.error}"
+                elif not status_ok:
+                    error = f"{mismatch}: {_extract_error(result)}"
+                else:
+                    error = mismatch
+            else:
+                ok = status_ok
+                error = None if ok else _extract_error(result)
+                if session_id is not None:
+                    token = (
+                        active
+                        if active is not None
+                        else ResumeToken(engine=ENGINE, value=session_id)
+                    )
+                    if started is None:
+                        prefix.append(factory.started(token, title=title))
+                        state.found_session = token
+                    completed_resume = token
+                else:
+                    completed_resume = active
+
             usage = _usage_payload(result)
             return [
+                *prefix,
                 factory.completed(
                     ok=ok,
                     answer=result_text,
                     resume=completed_resume,
                     error=error,
                     usage=usage or None,
-                )
+                ),
             ]
 
         case _:
@@ -579,7 +836,7 @@ class AgyRunner(ResumeTokenMixin, JsonlSubprocessRunner):
         state: AgyStreamState,
     ) -> list[TakopiEvent]:
         message = f"agy failed (rc={rc})."
-        resume_for_completed = found_session or resume
+        resume_for_completed = found_session or state.found_session or resume
         return [
             self.note_event(message, state=state, ok=False),
             state.factory.completed_error(
@@ -596,7 +853,8 @@ class AgyRunner(ResumeTokenMixin, JsonlSubprocessRunner):
         found_session: ResumeToken | None,
         state: AgyStreamState,
     ) -> list[TakopiEvent]:
-        if not found_session:
+        session = found_session or state.found_session
+        if not session:
             message = "agy finished but no conversation_id was captured"
             return [
                 state.factory.completed_error(
@@ -611,7 +869,7 @@ class AgyRunner(ResumeTokenMixin, JsonlSubprocessRunner):
             state.factory.completed_error(
                 error=message,
                 answer=state.last_assistant_text or "",
-                resume=found_session,
+                resume=session,
             )
         ]
 
@@ -645,6 +903,33 @@ def _optional_bool(
     return value
 
 
+def _format_numeric_timeout(value: int | float, config_path: Path) -> str:
+    if not math.isfinite(value) or value <= 0:
+        raise ConfigError(
+            f"Invalid `agy.print_timeout` in {config_path}; expected a positive finite duration."
+        )
+    if isinstance(value, int):
+        return f"{value}s"
+    normalized = Decimal(str(value)).normalize()
+    return f"{format(normalized, 'f')}s"
+
+
+def _validate_go_duration(value: str, config_path: Path) -> str:
+    if not _GO_DURATION_RE.fullmatch(value):
+        raise ConfigError(
+            f"Invalid `agy.print_timeout` in {config_path}; expected a valid Go duration (e.g. '30s', '1m30s')."
+        )
+    has_positive = any(
+        Decimal(match.group("num")) > 0
+        for match in _GO_DURATION_PART_RE.finditer(value)
+    )
+    if not has_positive:
+        raise ConfigError(
+            f"Invalid `agy.print_timeout` in {config_path}; expected a positive duration."
+        )
+    return value
+
+
 def _optional_print_timeout(
     config: EngineConfig,
     config_path: Path,
@@ -657,14 +942,12 @@ def _optional_print_timeout(
             f"Invalid `agy.print_timeout` in {config_path}; expected a duration string or number of seconds."
         )
     if isinstance(value, (int, float)):
-        if value < 0:
-            raise ConfigError(
-                f"Invalid `agy.print_timeout` in {config_path}; expected a non-negative duration."
-            )
-        return f"{value}s"
+        return _format_numeric_timeout(value, config_path)
     if isinstance(value, str):
         cleaned = value.strip()
-        return cleaned or None
+        if not cleaned:
+            return None
+        return _validate_go_duration(cleaned, config_path)
     raise ConfigError(
         f"Invalid `agy.print_timeout` in {config_path}; expected a duration string or number of seconds."
     )

@@ -102,3 +102,36 @@ def test_agy_run_options_override_reasoning() -> None:
     assert "--effort" in args
     effort_idx = args.index("--effort") + 1
     assert args[effort_idx] == "xhigh"
+
+
+def test_agy_run_options_override_model_and_reasoning_fresh_and_resumed() -> None:
+    runner = AgyRunner(
+        agy_cmd="agy",
+        model="Gemini 4 Carbon (Medium)",
+        effort="high",
+    )
+
+    fresh_state = runner.new_state("hi", None)
+    with apply_run_options(
+        EngineRunOptions(model="Gemini 4 Neon (High)", reasoning="none")
+    ):
+        fresh_args = runner.build_args("hi", None, state=fresh_state)
+
+    assert "--resume" not in fresh_args
+    assert fresh_args[fresh_args.index("--model") + 1] == "Gemini 4 Neon (High)"
+    assert fresh_args[fresh_args.index("--effort") + 1] == "none"
+    assert fresh_args.count("--model") == 1
+    assert fresh_args.count("--effort") == 1
+
+    resume = ResumeToken(engine="agy", value="conv-42")
+    resumed_state = runner.new_state("follow up", resume)
+    with apply_run_options(
+        EngineRunOptions(model="Gemini 4 Neon (High)", reasoning="none")
+    ):
+        resumed_args = runner.build_args("follow up", resume, state=resumed_state)
+
+    assert resumed_args[resumed_args.index("--resume") + 1] == "conv-42"
+    assert resumed_args[resumed_args.index("--model") + 1] == "Gemini 4 Neon (High)"
+    assert resumed_args[resumed_args.index("--effort") + 1] == "none"
+    assert resumed_args.count("--model") == 1
+    assert resumed_args.count("--effort") == 1
