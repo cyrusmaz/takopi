@@ -357,7 +357,7 @@ def _translate_step_update(
     state: AgyStreamState,
     factory: EventFactory,
 ) -> list[TakopiEvent]:
-    step_type = (update.step_type or "").lower()
+    step_type = (update.step_type or "").strip().lower()
 
     if step_type == "agent_response":
         if isinstance(update.text_delta, str) and update.text_delta:
@@ -373,10 +373,14 @@ def _translate_step_update(
     if action_id in state.completed_actions:
         return []
 
+    stripped_tool_name = (
+        update.tool_name.strip() if isinstance(update.tool_name, str) else ""
+    )
     is_tool_step = (
         step_type == "tool"
         or update.tool_info is not None
         or update.subagent_info is not None
+        or (not step_type and bool(stripped_tool_name))
         or action_id in state.pending_actions
     )
     if not is_tool_step:
@@ -386,9 +390,12 @@ def _translate_step_update(
     subagent_info = update.subagent_info
     step_state = (update.state or "").upper()
 
-    explicit_name = (
-        tool_info.name if tool_info is not None and tool_info.name else None
-    ) or (update.tool_name if update.tool_name else None)
+    tool_info_name = (
+        tool_info.name.strip()
+        if tool_info is not None and isinstance(tool_info.name, str)
+        else ""
+    )
+    explicit_name = tool_info_name or stripped_tool_name or None
     raw_input = (
         dict(tool_info.parameters)
         if tool_info is not None and isinstance(tool_info.parameters, dict)

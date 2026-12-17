@@ -18,6 +18,7 @@ from takopi.model import (
     StartedEvent,
     TakopiEvent,
 )
+from takopi.progress import ProgressTracker
 from takopi.router import AutoRouter, RunnerEntry
 from takopi.runners.agy import (
     ENGINE,
@@ -2977,3 +2978,396 @@ async def test_run_subprocess_user_input_late_session_discovery_and_lock_eof(
     assert second_events[1].ok is True
     assert second_events[1].resume == expected_token
     assert second_events[1].answer == "resumed"
+
+
+def test_translate_first_seen_sparse_tool_name_updates() -> None:
+    # R3-F1 unit: first-seen sparse step_update with non-empty tool_name and absent step_type
+    state = AgyStreamState()
+
+    # 1. First-seen ACTIVE (tool_name only) -> DONE (tool_name + duration_seconds)
+    active_1 = translate_agy_event(
+        _decode(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 2,
+                    "state": "ACTIVE",
+                    "tool_name": "run_command",
+                },
+            }
+        ),
+        title="agy",
+        state=state,
+        factory=state.factory,
+    )
+    assert len(active_1) == 1
+    assert isinstance(active_1[0], ActionEvent)
+    assert active_1[0].phase == "started"
+    assert active_1[0].action.id == "agy.step.2"
+    assert active_1[0].action.kind == "command"
+    assert active_1[0].action.title == "run_command"
+    assert "agy.step.2" in state.pending_actions
+
+    done_1 = translate_agy_event(
+        _decode(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 2,
+                    "state": "DONE",
+                    "tool_name": "run_command",
+                    "duration_seconds": 1.0,
+                },
+            }
+        ),
+        title="agy",
+        state=state,
+        factory=state.factory,
+    )
+    assert len(done_1) == 1
+    assert isinstance(done_1[0], ActionEvent)
+    assert done_1[0].phase == "completed"
+    assert done_1[0].ok is True
+    assert done_1[0].action.id == "agy.step.2"
+    assert done_1[0].action.kind == "command"
+    assert done_1[0].action.title == "run_command"
+    assert done_1[0].action.detail["duration_seconds"] == 1.0
+    assert "agy.step.2" not in state.pending_actions
+    assert "agy.step.2" in state.completed_actions
+
+    # 2. First-seen DONE with only tool_name="run_command"
+    orphan_done = translate_agy_event(
+        _decode(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 3,
+                    "state": "DONE",
+                    "tool_name": "run_command",
+                },
+            }
+        ),
+        title="agy",
+        state=state,
+        factory=state.factory,
+    )
+    assert len(orphan_done) == 2
+    assert isinstance(orphan_done[0], ActionEvent)
+    assert orphan_done[0].phase == "started"
+    assert orphan_done[0].action.id == "agy.step.3"
+    assert orphan_done[0].action.kind == "command"
+    assert orphan_done[0].action.title == "run_command"
+    assert isinstance(orphan_done[1], ActionEvent)
+    assert orphan_done[1].phase == "completed"
+    assert orphan_done[1].ok is True
+    assert orphan_done[1].action.id == "agy.step.3"
+    assert orphan_done[1].action.kind == "command"
+    assert orphan_done[1].action.title == "run_command"
+    assert "agy.step.3" in state.completed_actions
+
+    # 3. First-seen ACTIVE (tool_name only, empty step_type) -> DONE (output-only tool_info)
+    active_3 = translate_agy_event(
+        _decode(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 4,
+                    "state": "ACTIVE",
+                    "step_type": "",
+                    "tool_name": "run_command",
+                },
+            }
+        ),
+        title="agy",
+        state=state,
+        factory=state.factory,
+    )
+    assert len(active_3) == 1
+    assert isinstance(active_3[0], ActionEvent)
+    assert active_3[0].phase == "started"
+    assert active_3[0].action.kind == "command"
+    assert active_3[0].action.title == "run_command"
+
+    done_3 = translate_agy_event(
+        _decode(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 4,
+                    "state": "DONE",
+                    "tool_info": {"output": "ok\n"},
+                },
+            }
+        ),
+        title="agy",
+        state=state,
+        factory=state.factory,
+    )
+    assert len(done_3) == 1
+    assert isinstance(done_3[0], ActionEvent)
+    assert done_3[0].phase == "completed"
+    assert done_3[0].ok is True
+    assert done_3[0].action.kind == "command"
+    assert done_3[0].action.title == "run_command"
+    assert done_3[0].action.detail["name"] == "run_command"
+    assert done_3[0].action.detail["output"] == "ok\n"
+
+    # Guardrails: whitespace-only tool_name or explicit non-tool step_type are NOT tool steps
+    for ignored_update in (
+        {"step_index": 5, "state": "ACTIVE", "tool_name": "   "},
+        {
+            "step_index": 6,
+            "state": "DONE",
+            "step_type": "user_input",
+            "tool_name": "run_command",
+        },
+        {
+            "step_index": 7,
+            "state": "DONE",
+            "step_type": "checkpoint",
+            "tool_name": "run_command",
+        },
+        {
+            "step_index": 8,
+            "state": "DONE",
+            "step_type": "agent_response",
+            "tool_name": "run_command",
+        },
+    ):
+        assert (
+            translate_agy_event(
+                _decode({"event": "step_update", "step_update": ignored_update}),
+                title="agy",
+                state=state,
+                factory=state.factory,
+            )
+            == []
+        )
+
+    # Trimmed non-empty tool_name is normalized cleanly
+    trimmed = translate_agy_event(
+        _decode(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 9,
+                    "state": "ACTIVE",
+                    "tool_name": "  run_command  ",
+                },
+            }
+        ),
+        title="agy",
+        state=state,
+        factory=state.factory,
+    )
+    assert len(trimmed) == 1
+    assert isinstance(trimmed[0], ActionEvent)
+    assert trimmed[0].action.kind == "command"
+    assert trimmed[0].action.title == "run_command"
+
+
+@pytest.mark.anyio
+async def test_run_subprocess_first_seen_sparse_tool_name_updates(
+    tmp_path: Path,
+) -> None:
+    # R3-F1 subprocess: verify all three sparse tool_name patterns end-to-end via AgyRunner.run()
+    agy_path = tmp_path / "agy_sparse_tool_name"
+    agy_path.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json\n"
+        "import sys\n"
+        "_ = sys.stdin.readline()\n"
+        "for item in [\n"
+        "    {'event': 'init', 'conversation_id': 'conv-sparse', 'init': {'cwd': '.'}},\n"
+        "    {'event': 'step_update', 'step_update': {'step_index': 2, 'state': 'ACTIVE', 'tool_name': 'run_command'}},\n"
+        "    {'event': 'step_update', 'step_update': {'step_index': 2, 'state': 'DONE', 'tool_name': 'run_command', 'duration_seconds': 1.0}},\n"
+        "    {'event': 'step_update', 'step_update': {'step_index': 3, 'state': 'DONE', 'tool_name': 'run_command'}},\n"
+        "    {'event': 'step_update', 'step_update': {'step_index': 4, 'state': 'ACTIVE', 'tool_name': 'run_command'}},\n"
+        "    {'event': 'step_update', 'step_update': {'step_index': 4, 'state': 'DONE', 'tool_info': {'output': 'ok\\n'}}},\n"
+        "    {'event': 'result', 'result': {'conversation_id': 'conv-sparse', 'status': 'SUCCESS', 'response': 'all done'}},\n"
+        "]:\n"
+        "    print(json.dumps(item), flush=True)\n",
+        encoding="utf-8",
+    )
+    agy_path.chmod(0o755)
+
+    events = [evt async for evt in AgyRunner(agy_cmd=str(agy_path)).run("hi", None)]
+    expected_token = ResumeToken(engine=ENGINE, value="conv-sparse")
+
+    assert len(events) == 8
+    assert isinstance(events[0], StartedEvent)
+    assert events[0].resume == expected_token
+
+    action_events = [evt for evt in events if isinstance(evt, ActionEvent)]
+    assert len(action_events) == 6
+    assert [
+        (evt.action.id, evt.phase, evt.action.kind, evt.action.title)
+        for evt in action_events
+    ] == [
+        ("agy.step.2", "started", "command", "run_command"),
+        ("agy.step.2", "completed", "command", "run_command"),
+        ("agy.step.3", "started", "command", "run_command"),
+        ("agy.step.3", "completed", "command", "run_command"),
+        ("agy.step.4", "started", "command", "run_command"),
+        ("agy.step.4", "completed", "command", "run_command"),
+    ]
+    assert action_events[1].ok is True
+    assert action_events[1].action.detail["duration_seconds"] == 1.0
+    assert action_events[3].ok is True
+    assert action_events[5].ok is True
+    assert action_events[5].action.detail["output"] == "ok\n"
+
+    completed = events[-1]
+    assert isinstance(completed, CompletedEvent)
+    assert completed.ok is True
+    assert completed.resume == expected_token
+    assert completed.answer == "all done"
+
+
+@pytest.mark.anyio
+async def test_empty_id_success_after_init_on_fresh_run(tmp_path: Path) -> None:
+    # R3-T1: init("conv-A") -> result(conversation_id="", status="SUCCESS", response="done") on a fresh run
+    token_a = ResumeToken(engine=ENGINE, value="conv-A")
+
+    state = AgyStreamState()
+    unit_events: list[TakopiEvent] = []
+    for raw in (
+        {"event": "init", "conversation_id": "conv-A"},
+        {
+            "event": "result",
+            "result": {
+                "conversation_id": "",
+                "status": "SUCCESS",
+                "response": "done",
+            },
+        },
+    ):
+        unit_events.extend(
+            translate_agy_event(
+                _decode(raw),
+                title="agy",
+                state=state,
+                factory=state.factory,
+            )
+        )
+
+    assert len(unit_events) == 2
+    assert isinstance(unit_events[0], StartedEvent)
+    assert unit_events[0].resume == token_a
+    assert isinstance(unit_events[1], CompletedEvent)
+    assert unit_events[1].ok is True
+    assert unit_events[1].resume == token_a
+    assert unit_events[1].answer == "done"
+    assert unit_events[1].error is None
+
+    agy_path = tmp_path / "agy_init_then_empty_id_success"
+    agy_path.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json\n"
+        "import sys\n"
+        "_ = sys.stdin.readline()\n"
+        "print(json.dumps({'event': 'init', 'conversation_id': 'conv-A', 'init': {'cwd': '.'}}), flush=True)\n"
+        "print(json.dumps({'event': 'result', 'result': {'conversation_id': '', 'status': 'SUCCESS', 'response': 'done'}}), flush=True)\n",
+        encoding="utf-8",
+    )
+    agy_path.chmod(0o755)
+
+    sub_events = [evt async for evt in AgyRunner(agy_cmd=str(agy_path)).run("hi", None)]
+    assert len(sub_events) == 2
+    assert isinstance(sub_events[0], StartedEvent)
+    assert sub_events[0].resume == token_a
+    assert isinstance(sub_events[1], CompletedEvent)
+    assert sub_events[1].ok is True
+    assert sub_events[1].resume == token_a
+    assert sub_events[1].answer == "done"
+    assert sub_events[1].error is None
+
+
+def test_translate_bare_done_and_duplicate_done_preserve_progress_tracker() -> None:
+    # R3-T2: ACTIVE(run_command, ls -la) -> bare DONE(step_index, state only) -> duplicate DONE(step_type="tool")
+    state = AgyStreamState()
+    tracker = ProgressTracker(engine=ENGINE)
+
+    ev_start = translate_agy_event(
+        _decode(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 7,
+                    "state": "ACTIVE",
+                    "step_type": "tool",
+                    "tool_name": "run_command",
+                    "tool_info": {
+                        "name": "run_command",
+                        "parameters": {"CommandLine": "ls -la"},
+                    },
+                },
+            }
+        ),
+        title="agy",
+        state=state,
+        factory=state.factory,
+    )
+    assert len(ev_start) == 1
+    assert isinstance(ev_start[0], ActionEvent)
+    assert ev_start[0].phase == "started"
+    assert ev_start[0].action.kind == "command"
+    assert ev_start[0].action.title == "ls -la"
+    for evt in ev_start:
+        tracker.note_event(evt)
+
+    ev_bare_done = translate_agy_event(
+        _decode(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 7,
+                    "state": "DONE",
+                },
+            }
+        ),
+        title="agy",
+        state=state,
+        factory=state.factory,
+    )
+    assert len(ev_bare_done) == 1
+    assert isinstance(ev_bare_done[0], ActionEvent)
+    assert ev_bare_done[0].phase == "completed"
+    assert ev_bare_done[0].ok is True
+    assert ev_bare_done[0].action.id == "agy.step.7"
+    assert ev_bare_done[0].action.kind == "command"
+    assert ev_bare_done[0].action.title == "ls -la"
+    for evt in ev_bare_done:
+        tracker.note_event(evt)
+
+    ev_dup_done = translate_agy_event(
+        _decode(
+            {
+                "event": "step_update",
+                "step_update": {
+                    "step_index": 7,
+                    "state": "DONE",
+                    "step_type": "tool",
+                },
+            }
+        ),
+        title="agy",
+        state=state,
+        factory=state.factory,
+    )
+    assert ev_dup_done == []
+    for evt in ev_dup_done:
+        tracker.note_event(evt)
+
+    assert "agy.step.7" not in state.pending_actions
+    assert "agy.step.7" in state.completed_actions
+
+    snap = tracker.snapshot()
+    assert snap.action_count == 1
+    assert len(snap.actions) == 1
+    assert snap.actions[0].action.id == "agy.step.7"
+    assert snap.actions[0].action.kind == "command"
+    assert snap.actions[0].action.title == "ls -la"
+    assert snap.actions[0].phase == "completed"
+    assert snap.actions[0].completed is True
+    assert snap.actions[0].ok is True
