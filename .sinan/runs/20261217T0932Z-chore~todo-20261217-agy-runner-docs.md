@@ -1,6 +1,6 @@
 # sinan-run — chore/todo-20261217-agy-runner-docs
 
-**Status:** in progress — round 3/3 adjudicated; requesting round 4/4 from supervisor
+**Status:** in progress — round 4/4 granted (supervisor convergence grant)
 **UTC start:** 2026-12-17T09:32Z
 **Base:** `master`
 **Branch:** `chore/todo-20261217-agy-runner-docs`
@@ -54,7 +54,7 @@
 - **Builder tip:** `72b4df1655870740351204791a395c79462dac40` (`docs(agy): apply round 2 review findings across runner and config docs`)
 - **Objective gate:** `MERGEABLE` candidate (clean `merge-tree` vs `master`, `ruff format --check`, `ruff check`, `ty check`, `pytest` 704 passed / 82.33% coverage, `docs_prebuild.py && zensical build` 0.74s, `sinan-verify citations` 0 errors)
 - **Review scope:** `cumulative` (1 fresh Codex reviewer: Angle E claims verification + Angle F black-box Zensical HTML acceptance)
-- **Remaining rounds:** 0 (soft cap 3) / 3 (hard cap 6) — requesting Round 4/4 fixer round from supervisor on convergence (`9 -> 4 -> 1` accepted deliverable findings, `file-set widening: 0`, zero mechanism/trust-boundary pivot)
+- **Remaining rounds:** 0 (soft cap 3) / 3 (hard cap 6) — Round 4/4 fixer round granted by supervisor under `sinan-run` §3.6 item 4 (strict deliverable convergence `10 [9 fix-here, 1 deferred] -> 4 -> 1`, Round 3 deliverable delta `+9/-9`, `file-set widening: 0`, zero mechanism/trust-boundary pivot; recorded in `.sinan/runs/20261217T0804Z-batch.md` on `master` at `b68d67fe9d10cc053620fb813d6f1106e86e2ca6`)
 - **Single automatic defense-only test-fix pass used:** no
 - **Round & cumulative deltas (`sinan-report round --base 3d2056c42a34a3d2f59da06a7e62606e781da5d1`):**
   - `net diff delta`: `+32/-12` (44 lines) across 5 files (run report +23/-3, `docs/reference/runners/agy/runner.md` +5/-5, `docs/reference/runners/agy/takopi-events.md` +2/-2, `docs/reference/config.md` +1/-1, `docs/reference/runners/agy/stream-json-cheatsheet.md` +1/-1)
@@ -87,7 +87,7 @@
 
 1. **[R3-F1] Startup default-engine precedence omits `TAKOPI__DEFAULT_ENGINE`** (`docs/reference/runners/agy/runner.md`, `docs/reference/config.md`) — `target: deliverable`, `route: fix-here`, `reach: contract-case` (Done when #2), `parent-clean: yes`. **Disposition:** `accepted -> fix-here`. Invariant: document effective startup default-engine precedence as CLI override (`takopi <engine>`) -> `TAKOPI__DEFAULT_ENGINE` environment variable -> `default_engine` in `takopi.toml` -> `"codex"` (matching `src/takopi/settings.py` and `src/takopi/runtime_loader.py`), and align both the engine-selection paragraph and the invalid-config fallback section in `runner.md` as well as `docs/reference/config.md`.
 
-### Open findings carried into Round 4/4 (pending supervisor grant)
+### Open findings carried into Round 4/4 (granted)
 
 - R3-F1 (1 `target: deliverable`, `fix-here`).
 
