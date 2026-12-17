@@ -1,4 +1,5 @@
 from takopi.model import ResumeToken
+from takopi.runners.agy import AgyRunner
 from takopi.runners.claude import ClaudeRunner
 from takopi.runners.codex import CodexRunner
 from takopi.runners.opencode import OpenCodeRunner, OpenCodeStreamState
@@ -79,3 +80,25 @@ def test_pi_run_options_override_reasoning() -> None:
     assert "--thinking" in args
     thinking_idx = args.index("--thinking") + 1
     assert args[thinking_idx] == "high"
+
+
+def test_agy_run_options_override_model() -> None:
+    runner = AgyRunner(agy_cmd="agy", model="Gemini 4 Carbon (Medium)")
+    state = runner.new_state("hi", None)
+    with apply_run_options(EngineRunOptions(model="Gemini 4 Neon (High)")):
+        args = runner.build_args("hi", None, state=state)
+
+    assert "--model" in args
+    model_idx = args.index("--model") + 1
+    assert args[model_idx] == "Gemini 4 Neon (High)"
+
+
+def test_agy_run_options_override_reasoning() -> None:
+    runner = AgyRunner(agy_cmd="agy", effort="low")
+    state = runner.new_state("hi", None)
+    with apply_run_options(EngineRunOptions(reasoning="xhigh")):
+        args = runner.build_args("hi", None, state=state)
+
+    assert "--effort" in args
+    effort_idx = args.index("--effort") + 1
+    assert args[effort_idx] == "xhigh"

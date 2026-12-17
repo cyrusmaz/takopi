@@ -12,6 +12,14 @@ from takopi.telegram.topic_state import TopicStateStore
 
 
 def test_reasoning_levels_are_engine_specific() -> None:
+    assert allowed_reasoning_levels("agy") == (
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+    )
     assert allowed_reasoning_levels("claude") == (
         "low",
         "medium",
@@ -37,6 +45,7 @@ def test_reasoning_levels_are_engine_specific() -> None:
 
 
 def test_supports_reasoning_known_engines() -> None:
+    assert supports_reasoning("agy") is True
     assert supports_reasoning("claude") is True
     assert supports_reasoning("codex") is True
     assert supports_reasoning("pi") is True
