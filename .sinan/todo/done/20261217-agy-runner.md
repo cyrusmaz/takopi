@@ -5,6 +5,8 @@ owner: src/takopi/runners/agy.py
 cost: edit plus repo verification gate (ruff, ty, pytest with 81% branch coverage); optional local agy call if refreshing live stream-json fixtures
 blocks: 20261217-agy-runner-docs
 tags: bin, design
+completed: 2026-12-17
+by: 65b6a2a5ce041013dac9b6f56a924d4494f59e72
 ---
 
 **What.** Add a first-class v1 `agy` (Google Antigravity CLI) engine runner using `JsonlSubprocessRunner` and `ResumeTokenMixin`, backed by a `msgspec` stream-json schema, entry-point registration, Telegram `/reasoning` override support, and full unit/fixture test coverage.
@@ -46,3 +48,5 @@ tests/test_claude_schema.py:1
 tests/test_runner_run_options.py:1-81
 tests/test_telegram_engine_overrides.py:1-45
 docs/how-to/add-a-runner.md:1-644
+
+**Resolution.** Landed `feat/todo-20261217-agy-runner` into `master` at `65b6a2a5ce041013dac9b6f56a924d4494f59e72` after 4 adversarial review rounds (run report `.sinan/runs/20261217T0804Z-feat~todo-20261217-agy-runner.md`). Implemented `src/takopi/schemas/agy.py`, `src/takopi/runners/agy.py`, `pyproject.toml` entry point, `src/takopi/telegram/engine_overrides.py`, fixtures, and tests, using `--input-format stream-json --output-format stream-json` with `stdin_payload()` and `--disable-slash-commands` defaulting on. Per-criterion verification on `master` (`65b6a2a5ce041013dac9b6f56a924d4494f59e72`, `git merge-base --is-ancestor` confirmed): `uv run ruff format --check src tests` exit 0; `uv run ruff check src tests` exit 0; `uv run ty check src tests` exit 0; `uv run pytest` exit 0 (704 passed, 82.35% branch coverage); `uv run python -c "from takopi import engines; b = engines.get_backend('agy'); assert b.id == 'agy' and (b.cli_cmd or b.id) == 'agy'"` exit 0; prose 1 signed off by supervisor after inspecting `src/takopi/schemas/agy.py` (`tag_field="event"`, `InitEvent`/`StepUpdateEvent`/`ResultEvent`) and `src/takopi/runners/agy.py` (`AgyRunner`, `translate_agy_event`, `build_runner`, `BACKEND`, `process_error_events`, `stream_end_events`); prose 2 signed off by supervisor after inspecting `src/takopi/telegram/engine_overrides.py:11-16` (`"agy"` in `REASONING_LEVELS_BY_ENGINE`) and test coverage across `tests/test_agy_schema.py`, `tests/test_agy_runner.py`, `tests/test_runner_run_options.py`, and `tests/test_telegram_engine_overrides.py`.
