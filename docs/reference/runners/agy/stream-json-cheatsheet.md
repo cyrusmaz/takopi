@@ -29,11 +29,11 @@ Fields:
 - `event`: `"init"`
 - `conversation_id`: string (optional; session identifier used for `--resume`)
 - `init`: object (optional)
-  - `cwd`: working directory string (optional)
-  - `tools`: array of available tool name strings (optional)
-  - `permission_mode`: active permission mode string (optional)
-  - `model`: resolved model name string (optional)
-  - `agent`: active agent name string (optional)
+    - `cwd`: working directory string (optional)
+    - `tools`: array of available tool name strings (optional)
+    - `permission_mode`: active permission mode string (optional)
+    - `model`: resolved model name string (optional)
+    - `agent`: active agent name string (optional)
 
 Example:
 
@@ -49,16 +49,16 @@ Fields:
 
 - `event`: `"step_update"`
 - `step_update`: object (required)
-  - `conversation_id`: string (optional)
-  - `step_index`: integer (default `0`; identifies the step across updates)
-  - `state`: string (optional, e.g. `"ACTIVE"`, `"DONE"`)
-  - `step_type`: string (optional, e.g. `"user_input"`, `"agent_response"`, `"tool"`, `"checkpoint"`)
-  - `tool_name`: string (optional)
-  - `text_delta`: string (optional; incremental text chunk on `agent_response` steps)
-  - `duration_seconds`: float (optional)
-  - `usage`: `Usage` object (optional)
-  - `tool_info`: `ToolInfo` object (optional)
-  - `subagent_info`: arbitrary JSON object (optional)
+    - `conversation_id`: string (optional)
+    - `step_index`: integer (default `0`; identifies the step across updates)
+    - `state`: string (optional, e.g. `"ACTIVE"`, `"DONE"`)
+    - `step_type`: string (optional, e.g. `"user_input"`, `"agent_response"`, `"tool"`, `"checkpoint"`)
+    - `tool_name`: string (optional)
+    - `text_delta`: string (optional; incremental text chunk on `agent_response` steps)
+    - `duration_seconds`: float (optional)
+    - `usage`: `Usage` object (optional)
+    - `tool_info`: `ToolInfo` object (optional)
+    - `subagent_info`: arbitrary JSON object (optional)
 
 #### Example: non-tool lifecycle steps (`user_input`, `checkpoint`)
 
@@ -122,14 +122,14 @@ Fields:
 
 - `event`: `"result"`
 - `result`: object (required)
-  - `conversation_id`: string (optional; may be empty on early startup errors)
-  - `status`: string (optional; `"SUCCESS"` indicates success, anything else such as `"ERROR"` indicates failure)
-  - `response`: final response text string (optional)
-  - `error`: error message string (optional)
-  - `duration_seconds`: float (optional)
-  - `num_turns`: integer (optional)
-  - `usage`: `Usage` object (optional)
-  - `finished_reason`: string (optional, e.g. `"stop"`, `"error"`)
+    - `conversation_id`: string (optional; may be empty on early startup errors)
+    - `status`: string (optional; uppercased and compared case-insensitively against `"SUCCESS"` — so `"SUCCESS"`, `"success"`, and `"Success"` succeed when a session ID is present — while anything else such as `"ERROR"` indicates failure. Even a `"SUCCESS"` result still produces a failed completion (`ok=False`) when neither `result.conversation_id` nor an active session is established.)
+    - `response`: final response text string (optional)
+    - `error`: error message string (optional)
+    - `duration_seconds`: float (optional)
+    - `num_turns`: integer (optional)
+    - `usage`: `Usage` object (optional)
+    - `finished_reason`: string (optional, e.g. `"stop"`, `"error"`)
 
 #### Example: success
 

@@ -59,11 +59,13 @@ agy login --status
 
 ### Resume UX (canonical line)
 
-Takopi appends a single backticked resume line at the end of a run:
+When a session token is present and resume lines are enabled (`transports.telegram.show_resume_line`, or in stateless mode), Takopi appends a single backticked resume line at the end of a run:
 
 ```text
 `agy --resume <conversation_id>`
 ```
+
+In stateful chat or topic modes with `show_resume_line = false` (the Assistant and Workspace onboarding defaults), Takopi omits the resume footer. Runs that fail before a `conversation_id` is established also have no resume token to display.
 
 When extracting a resume token from chat messages, Takopi recognizes all three `agy` resume flags (case-insensitive, with or without surrounding backticks, taking the last matching line):
 
@@ -138,8 +140,8 @@ Configure the `agy` engine under `[agy]` in `~/.takopi/takopi.toml`:
 | --- | --- | --- | --- |
 | `model` | string | (unset) | Passed as `--model <model>`. Also used as the default session title (fallback `"agy"`). Overridden at runtime by Telegram `/model`. |
 | `effort` | string | (unset) | Passed as `--effort <effort>` (`none`, `low`, `medium`, `high`, `xhigh`, `max`). Overridden at runtime by Telegram `/reasoning`. |
-| `reasoning` | string | (unset) | Fallback alias for `effort`; used as `--effort` only when `effort` is unset. |
-| `mode` | `"accept-edits"`\|`"auto"`\|`"plan"` | (unset) | Passed as `--mode <mode>`. Any other value raises a `ConfigError`. |
+| `reasoning` | string | (unset) | Fallback alias for `effort`; used as `--effort` only when `effort` is unset or blank. |
+| `mode` | `"accept-edits"`\|`"auto"`\|`"plan"` | (unset) | Passed as `--mode <mode>` (whitespace-stripped; blank strings are treated as unset). Any other non-empty string raises a `ConfigError`. |
 | `agent` | string | (unset) | Passed as `--agent <agent>`. |
 | `dangerously_skip_permissions` | bool | `false` | Appends `--dangerously-skip-permissions` when `true`. |
 | `sandbox` | bool | `false` | Appends `--sandbox` when `true`. |
@@ -147,13 +149,31 @@ Configure the `agy` engine under `[agy]` in `~/.takopi/takopi.toml`:
 | `print_timeout` | string\|int\|float | (unset) | Passed as `--print-timeout <duration>`. When unset or blank, the flag is omitted (`agy` defaults to `0s`, waiting until the turn completes). |
 | `extra_args` | string[] | `[]` | Prepended verbatim before Takopi-managed CLI flags. |
 
+### Optional string normalization
+
+Optional string keys (`model`, `effort`, `reasoning`, `mode`, `agent`) are stripped of surrounding whitespace (`str.strip()`), and blank strings (`""` or whitespace-only) are treated as unset (`None`) before validation and flag assembly:
+
+- `mode = ""` or whitespace-only omits `--mode` without raising a `ConfigError`.
+- `" plan "` normalizes to `--mode plan`.
+- Only non-empty strings outside `"accept-edits"`, `"auto"`, and `"plan"` raise a `ConfigError`.
+- A blank `effort` falls back to `reasoning` (and a blank `model` omits `--model` and falls back to `"agy"` as the default session title).
+
 ### `print_timeout` validation
 
-`agy --print-timeout` parses durations with Go's `time.ParseDuration`, and Takopi validates `agy.print_timeout` up front so invalid values fail with a `ConfigError` rather than exiting at runtime:
+`agy --print-timeout` parses durations with Go's `time.ParseDuration`, and Takopi validates `agy.print_timeout` up front so invalid values raise a `ConfigError` during runner construction rather than failing at `agy` runtime (see [Invalid `[agy]` configuration fallback](#invalid-agy-configuration-fallback) when `agy` is not the default engine):
 
 - **Numbers (`int` or `float`, seconds):** Must be finite and `>= 0`. `0` / `0.0` is formatted as `"0s"`. Positive numbers are formatted as seconds without scientific notation (e.g. `30` -> `"30s"`, `1.5` -> `"1.5s"`, `1e-5` -> `"0.00001s"`). Booleans are rejected.
 - **Strings:** Must be `"0"` / `"+0"` or a non-negative Go duration sequence using ASCII digits (`0`–`9`, optional decimal fraction) with units `ns`, `us`, `µs`, `μs`, `ms`, `s`, `m`, or `h` (e.g. `"0s"`, `"30s"`, `"1m30s"`, `"500ms"`). Unitless non-zero strings (e.g. `"10"`), negative values, and non-ASCII digits are rejected.
 - **Upper bound:** Total duration must fit in Go's signed 64-bit nanosecond `time.Duration` (`<= 9223372036854775807ns`).
+
+### Invalid `[agy]` configuration fallback
+
+How Takopi handles a `ConfigError` from `[agy]` (such as an invalid non-empty `mode`, a malformed `print_timeout`, or a wrong value type) depends on whether `agy` is the default engine:
+
+- **Default engine (`default_engine = "agy"`):** Startup fails immediately with `ConfigError`.
+- **Secondary engine (`default_engine != "agy"`):** `src/takopi/runtime_loader.py` logs a `setup.warning`, marks the `agy` router entry `bad_config`, and rebuilds `AgyRunner` with an empty `{}` config. Because `src/takopi/router.py` still treats `"bad_config"` entries as available (`RunnerEntry.available` is `True`), `agy` remains runnable with default settings.
+
+**Operational consequence:** When `agy` is a secondary engine, an invalid `[agy]` setting (such as a malformed `print_timeout`) silently drops **all** other `[agy]` settings — including restrictions like `sandbox = true` or `mode = "plan"` — and runs `agy` with default runner options until the invalid setting is fixed.
 
 ---
 

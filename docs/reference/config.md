@@ -252,8 +252,8 @@ steer a running turn.
 |-----|------|---------|-------|
 | `model` | string | (unset) | Passed as `--model` and used as the default session title (fallback `"agy"`). Overridden by Telegram `/model`. |
 | `effort` | string | (unset) | Passed as `--effort` (`none`, `low`, `medium`, `high`, `xhigh`, `max`). Overridden by Telegram `/reasoning`. |
-| `reasoning` | string | (unset) | Fallback alias for `effort` when `effort` is unset. |
-| `mode` | `"accept-edits"`\|`"auto"`\|`"plan"` | (unset) | Passed as `--mode`. |
+| `reasoning` | string | (unset) | Fallback alias for `effort` when `effort` is unset or blank. |
+| `mode` | `"accept-edits"`\|`"auto"`\|`"plan"` | (unset) | Passed as `--mode` (whitespace-stripped; blank strings are treated as unset). |
 | `agent` | string | (unset) | Passed as `--agent`. |
 | `dangerously_skip_permissions` | bool | `false` | Pass `--dangerously-skip-permissions` to auto-approve all tool permission requests. |
 | `sandbox` | bool | `false` | Pass `--sandbox` to enable sandbox terminal restrictions. |
@@ -290,4 +290,6 @@ steer a running turn.
     extra_args = []
     ```
 
-`agy` headless mode requires cached interactive login (`agy login` or interactive `agy`). For headless tool permissions, configure `mode`, `permissions.allow` in `~/.gemini/antigravity-cli/settings.json`, or `dangerously_skip_permissions`. See the [Agy runner reference](runners/agy/runner.md) for details.
+`agy` headless mode requires cached interactive login (`agy login` or interactive `agy`). For headless tool permissions, configure `mode`, `permissions.allow` in `~/.gemini/antigravity-cli/settings.json`, or `dangerously_skip_permissions`.
+
+Optional string keys (`model`, `effort`, `reasoning`, `mode`, `agent`) strip surrounding whitespace and treat blank strings as unset before validation (so blank `effort` falls back to `reasoning` and blank `mode` omits `--mode`). Invalid `[agy]` settings raise `ConfigError` when `default_engine = "agy"`, whereas when `agy` is a secondary engine Takopi logs a warning, marks the entry `bad_config`, and rebuilds `agy` with an empty `[agy]` config (still runnable) — silently dropping other `[agy]` restrictions such as `sandbox = true` or `mode`. See the [Agy runner reference](runners/agy/runner.md) for details.
